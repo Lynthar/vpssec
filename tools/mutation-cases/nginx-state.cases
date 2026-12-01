@@ -3,7 +3,7 @@
 #
 # One of two files naming this module. This one pairs with the suite covering
 # _nginx_catchall_coverage_from_text, the reading of a config into "<needed>
-# <have>"; nginx.cases pairs with the fix and audit suite. Tokenizing (comments,
+# <have>" and into address:port groups; nginx.cases pairs with the fix and audit suite. Tokenizing (comments,
 # quotes, includes) is core's nginx_statements, mutated in nginx-statements.cases.
 
 # ---- what makes a server a catchall ---------------------------------------
@@ -11,20 +11,16 @@
 # default_server is half the definition: a server answering 444 to the names it
 # hosts is not a catchall for the names it does not.
 run_case "parse/default-server-not-required" 1 \
-    '            if (p == "80" && dflt) d80[$1] = 1' \
-    '            if (p == "80") d80[$1] = 1'
+    '            if (dflt) dflt_of[K] = s' \
+    '            dflt_of[K] = s'
 
 run_case "parse/return-444-loosened" 1 \
     '        c == "server" && $3 == "return" && $4 ~ /^444( |$)/ { ret[$1] = 1 }' \
     '        c == "server" && $3 == "return" { ret[$1] = 1 }'
 
-run_case "parse/port-80-substring-match" 1 \
-    '            if (p == "80" && dflt) d80[$1] = 1' \
-    '            if (p ~ /80/ && dflt) d80[$1] = 1'
-
-run_case "parse/port-443-substring-match" 1 \
-    '            if (p == "443") { on443[$1] = 1; if (dflt) d443[$1] = 1 }' \
-    '            if (p ~ /443/) { on443[$1] = 1; if (dflt) d443[$1] = 1 }'
+run_case "parse/port-substring-match" 1 \
+    '            if ((P != "80" && P != "443") || (a !~ /^(\*|\[::\])$/ && (A ~ /^127\./ || A == "::1"))) return' \
+    '            if ((P !~ /80/ && P !~ /443/) || (a !~ /^(\*|\[::\])$/ && (A ~ /^127\./ || A == "::1"))) return'
 
 run_case "parse/reject-handshake-ignored" 1 \
     '        $3 == "ssl_reject_handshake" && $4 == "on" { rej[$1] = 1 }' \
@@ -46,42 +42,98 @@ run_case "state/80only-mislabelled" 1 \
     '            have = (c80 && c443) ? "both" : c80 ? "80only" : c443 ? "443only" : "none"' \
     '            have = (c80 && c443) ? "both" : c80 ? "443only" : c443 ? "443only" : "none"'
 
-# 443 is owed only where nginx serves it; a catchall alone on 443 is not serving.
-run_case "needed/443-always-owed" 1 \
-    '            print (serves ? "both" : "80") " " have' \
-    '            print "both " have'
+# A port is owed a catchall only where nginx serves it outside loopback; a catchall
+# alone there is not serving, a server refusing only unknown hosts is.
+run_case "needed/80-always-owed" 1 \
+    '            needed = (need["80"] && need["443"]) ? "both" : need["80"] ? "80" : need["443"] ? "443" : "none"' \
+    '            needed = need["443"] ? "both" : "80"'
 
 run_case "needed/catchall-counts-as-serving" 1 \
-    '            for (s in on443) if (!((s in d443) && ((s in ret) || (s in rej)))) serves = 1' \
-    '            for (s in on443) serves = 1'
+    '                for (s in srv) if (((K, s) in on) && !pure(s, P)) need[P] = 1' \
+    '                for (s in srv) if ((K, s) in on) need[P] = 1'
+
+run_case "needed/host-if-site-not-serving" 1 \
+    '        function pure(s, p) { return (s in ret) || (p == "443" && (s in rej)) }' \
+    '        function pure(s, p) { return (s in ret) || (s in hret) || (p == "443" && (s in rej)) }'
+
+run_case "needed/loopback-owed" 1 \
+    '            if ((P != "80" && P != "443") || (a !~ /^(\*|\[::\])$/ && (A ~ /^127\./ || A == "::1"))) return' \
+    '            if (P != "80" && P != "443") return'
+
+run_case "needed/listenless-server-ignored" 1 \
+    '            for (s in srv) if (!(s in listens)) join(s, 0)' \
+    '            nothing = 0'
+
+run_case "needed/quic-is-tcp" 1 \
+    '            if (!udp && nginx_listen(w[1])) join($1, dflt)' \
+    '            if (nginx_listen(w[1])) join($1, dflt)'
+
+# ---- groups: a default server per listen address:port, as nginx keeps them -----
+
+# Keyed by port again: a wildcard catchall "covers" a site on its own address.
+run_case "groups/keyed-by-port" 1 \
+    '            a = substr(K, 1, length(K) - length(P) - 1)' \
+    '            a = substr(K, 1, length(K) - length(P) - 1); K = "*:" P'
+
+run_case "groups/probe-address-lost" 1 \
+    '            if (!(K in port)) { order[++ng] = K; port[K] = P; at[K] = A }' \
+    '            if (!(K in port)) { order[++ng] = K; port[K] = P; at[K] = "127.0.0.1" }'
 
 run_case "needed/stream-counts-as-serving" 1 \
     '        $1 == 0 || $2 ~ /^(stream|mail)(\/|$)/ { next }' \
     '        $1 == 0 { next }'
 
 run_case "covered/80-only-never-enough" 1 \
-    '        "both both"|"80 both"|"80 80only") return 0 ;;' \
-    '        "both both"|"80 both") return 0 ;;'
+    '        none\ *|"80 both"|"80 80only"|"443 both"|"443 443only"|"both both") return 0 ;;' \
+    '        none\ *|"80 both"|"443 both"|"443 443only"|"both both") return 0 ;;'
 
-# ---- rivals and missing ports ----------------------------------------------
+run_case "covered/443-only-never-enough" 1 \
+    '        none\ *|"80 both"|"80 80only"|"443 both"|"443 443only"|"both both") return 0 ;;' \
+    '        none\ *|"80 both"|"80 80only"|"443 both"|"both both") return 0 ;;'
+
+run_case "covered/nothing-owed-still-fails" 1 \
+    '        none\ *|"80 both"|"80 80only"|"443 both"|"443 443only"|"both both") return 0 ;;' \
+    '        "80 both"|"80 80only"|"443 both"|"443 443only"|"both both") return 0 ;;'
+
+run_case "covered/partial-accepted" 1 \
+    '        none\ *|"80 both"|"80 80only"|"443 both"|"443 443only"|"both both") return 0 ;;' \
+    '        none\ *|"80 both"|"80 80only"|"443 both"|"443 443only"|"both both"|"both 80only") return 0 ;;'
+
+# ---- groups: what stands in the fix's way ---------------------------------
 
 # A catchall counted as a rival: every covered host loses its fix offer.
-run_case "rivals/catchall-80-counted" 1 \
-    '                for (s in d80) if (!(s in ret)) print "80\t" name[s]' \
-    '                for (s in d80) print "80\t" name[s]'
+run_case "rivals/catchall-counted" 1 \
+    '                v = cov ? "covered\t-" : "missing\t" v' \
+    '                v = "missing\t" v'
 
-run_case "rivals/catchall-443-counted" 1 \
-    '                for (s in d443) if (!((s in ret) || (s in rej))) print "443\t" name[s]' \
-    '                for (s in d443) if (!(s in ret)) print "443\t" name[s]'
+run_case "rivals/implicit-default-counted" 1 \
+    '                v = (K in dflt_of) ? "rival" : (named(name[d]) || (d in deny)) ? "ok" : "unnamed"' \
+    '                v = "rival"'
 
-# A covered port written again is the duplicate default_server nginx rejects.
-run_case "missing/covered-80-rewritten" 1 \
-    '    [[ "$have" == 80only || "$have" == both ]] || ports="80"' \
-    '    ports="80"'
+# A default reached by no name loses its whole site to a catchall: the fix must not go.
+run_case "unnamed/any-name-counts" 1 \
+    '            for (i = 1; i <= n; i++) if (w[i] ~ /^~/ || (w[i] ~ /[A-Za-z0-9]/ && tolower(w[i]) != "localhost")) return 1' \
+    '            return 1'
 
-run_case "missing/covered-443-rewritten" 1 \
-    '    if [[ "$needed" == both && "$have" != 443only && "$have" != both ]]; then' \
-    '    if [[ "$needed" == both ]]; then'
+run_case "unnamed/localhost-counts" 1 \
+    '            for (i = 1; i <= n; i++) if (w[i] ~ /^~/ || (w[i] ~ /[A-Za-z0-9]/ && tolower(w[i]) != "localhost")) return 1' \
+    '            for (i = 1; i <= n; i++) if (w[i] ~ /^~/ || w[i] ~ /[A-Za-z0-9]/) return 1'
+
+run_case "unnamed/punctuation-counts" 1 \
+    '            for (i = 1; i <= n; i++) if (w[i] ~ /^~/ || (w[i] ~ /[A-Za-z0-9]/ && tolower(w[i]) != "localhost")) return 1' \
+    '            for (i = 1; i <= n; i++) if (w[i] ~ /^~/ || (w[i] != "" && tolower(w[i]) != "localhost")) return 1'
+
+run_case "unnamed/last-server-name-only" 1 \
+    '        $3 == "server_name" { if ($1 in name) name[$1] = name[$1] " " $4; else name[$1] = $4 }' \
+    '        $3 == "server_name" { name[$1] = $4 }'
+
+run_case "unnamed/refusing-default-is-a-site" 1 \
+    '                v = (K in dflt_of) ? "rival" : (named(name[d]) || (d in deny)) ? "ok" : "unnamed"' \
+    '                v = (K in dflt_of) ? "rival" : named(name[d]) ? "ok" : "unnamed"'
+
+run_case "unnamed/redirect-is-no-site" 1 \
+    '        c == "server" && $3 == "return" && $4 ~ /^[45][0-9][0-9]( |$)/ { deny[$1] = 1 }' \
+    '        c == "server" && $3 == "return" { deny[$1] = 1 }'
 
 # ---- where in the server the 444 is, and which server is the default ---------
 
@@ -115,18 +167,19 @@ run_case "where/host-if-sticks" 1 \
     '        c == "server" && $3 == "if" { hostif[$1] = ($4 ~ /^\(\$(http_)?host / && $4 ~ / !(~\*?|=) /) }' \
     '        c == "server" && $3 == "if" && $4 ~ /^\(\$(http_)?host / && $4 ~ / !(~\*?|=) / { hostif[$1] = 1 }'
 
-run_case "default/implicit-80-ignored" 1 \
-    '            if (!("80" in explicit) && ("80" in first)) d80[first["80"]] = 1' \
-    '            nothing = 0'
-
-run_case "default/implicit-443-ignored" 1 \
-    '            if (!("443" in explicit) && ("443" in first)) d443[first["443"]] = 1' \
-    '            nothing = 0'
+run_case "default/implicit-ignored" 1 \
+    '                d = (K in dflt_of) ? dflt_of[K] : first[K]' \
+    '                d = dflt_of[K]'
 
 run_case "default/explicit-not-preferred" 1 \
-    '            if (dflt) explicit[p] = 1' \
+    '            if (dflt) dflt_of[K] = s' \
     '            dflt = dflt'
 
 run_case "default/last-server-taken" 1 \
-    '            if (p != "" && !(p in first)) first[p] = $1' \
-    '            if (p != "") first[p] = $1'
+    '            if (!(K in first) || s + 0 < first[K] + 0) first[K] = s' \
+    '            first[K] = s'
+
+# Server ids compared as text: the ninth server sorts after the tenth.
+run_case "default/ids-compared-as-text" 1 \
+    '            if (!(K in first) || s + 0 < first[K] + 0) first[K] = s' \
+    '            if (!(K in first) || s "" < first[K] "") first[K] = s'

@@ -110,3 +110,44 @@ SH
     [ "$status" -eq 0 ]
     [ "$(cat "$etc/app.conf")" = "original" ]
 }
+
+# ---- the order sessions are rolled back in ------------------------------------
+
+# Two sessions changed app.conf: $session_ts first (original -> A), then
+# $later (A -> B). Each holds the file as it was before it ran.
+_two_sessions_on_one_file() {
+    later=20260102_000000
+    backup_file "$etc/app.conf" >/dev/null
+    echo A > "$etc/app.conf"
+    VPSSEC_BACKUP_SESSION="$VPSSEC_BACKUPS/$later"
+    backup_file "$etc/app.conf" >/dev/null
+    echo B > "$etc/app.conf"
+    VPSSEC_BACKUP_SESSION=""
+    _rollback_reload_services() { :; }
+}
+
+@test "order: rolling back an older session names the later one that changed the same file" {
+    _two_sessions_on_one_file
+    confirm_critical() { printf 'PROMPT: %s\n' "$1"; return 1; }
+
+    run rollback_mode "$session_ts"
+    [ "$status" -eq 0 ]
+    grep -A1 "$(i18n 'backup.later_sessions_overlap')" <<<"$output" \
+        | grep -qx "  - $later: $etc/app.conf"
+    [[ "$output" == *"PROMPT: $(i18n 'backup.rollback_out_of_order')"* ]]
+    [ "$(cat "$etc/app.conf")" = B ]
+}
+
+@test "order: newest first asks the plain question and ends where both sessions began" {
+    _two_sessions_on_one_file
+    confirm_critical() { printf 'PROMPT: %s\n' "$1"; return 0; }
+
+    run rollback_mode "$later"
+    [ "$status" -eq 0 ]
+    [ "$(cat "$etc/app.conf")" = A ]
+    run rollback_mode "$session_ts"
+    [ "$status" -eq 0 ]
+    _vpssec_refute grep -q "$(i18n 'backup.later_sessions_overlap')" <<<"$output"
+    [[ "$output" == *"PROMPT: $(i18n 'common.confirm')?"* ]]
+    [ "$(cat "$etc/app.conf")" = original ]
+}

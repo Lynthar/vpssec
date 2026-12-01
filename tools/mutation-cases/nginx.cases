@@ -86,8 +86,8 @@ run_case "skip/include-hint-not-printed" 1 \
 # spans four lines, so it is broken at the CLOSING line.
 
 run_case "status/config-write-unchecked" 1 \
-    '    if ! write_file_atomic "$NGINX_CATCHALL_CONF" "$(_nginx_catchall_config "${ports[@]}")"; then' \
-    '    if ! write_file_atomic "$NGINX_CATCHALL_CONF" "$(_nginx_catchall_config "${ports[@]}")" && false; then'
+    '    if ! write_file_atomic "$NGINX_CATCHALL_CONF" "$(_nginx_catchall_config "${groups[@]}")"; then' \
+    '    if ! write_file_atomic "$NGINX_CATCHALL_CONF" "$(_nginx_catchall_config "${groups[@]}")" && false; then'
 
 run_case "status/ssl-mkdir-unchecked" 1 \
     '    if ! backup_mkdir "$NGINX_SSL_DIR" 2>/dev/null; then' \
@@ -125,8 +125,8 @@ run_case "status/reload-unchecked" 1 \
 # by something else entirely took the operator's own 99-catchall.conf with it.
 
 run_case "cleanup/deletes-operator-file" 1 \
-    '        if (( conf_existed )); then' \
-    '        if false; then'
+    '    if (( $1 )); then' \
+    '    if false; then'
 
 run_case "cleanup/conf-existed-never-set" 1 \
     '    [[ -e "$NGINX_CATCHALL_CONF" ]] && conf_existed=1' \
@@ -144,28 +144,53 @@ run_case "cleanup/dangling-link-kept" 1 \
 # competing default_server, leaves the answer where it was.
 
 run_case "postcondition/removed" 1 \
-    '    if ! _nginx_catchall_covered "${coverage:-}"; then' \
+    '    if ! _nginx_catchall_covered "$coverage"; then' \
     '    if false; then'
 
 run_case "postcondition/accepts-partial-coverage" 1 \
-    '    if ! _nginx_catchall_covered "${coverage:-}"; then' \
+    '    if ! _nginx_catchall_covered "$coverage"; then' \
     '    if [[ "${coverage#* }" == none ]]; then'
+
+# A catchall not in force left on disk loads at the next start, unverified, and where
+# the reload failed to bind a port, keeps nginx from starting at all.
+run_case "unstage/failed-catchall-left" 1 \
+    '    if _nginx_catchall_unstage "$conf_existed" && ! systemctl reload nginx 2>/dev/null; then' \
+    '    if false; then'
+
+run_case "unstage/no-second-reload" 1 \
+    '    if _nginx_catchall_unstage "$conf_existed" && ! systemctl reload nginx 2>/dev/null; then' \
+    '    if _nginx_catchall_unstage "$conf_existed" && false; then'
 
 # ---- what the fix writes, and what it asks the running nginx ------------------
 
-# The 443 server and its certificate only where nginx already serves 443.
+# Only the address:port groups nginx serves, and the certificate only for a 443 one:
+# anything more opens a port nginx never listened on.
 run_case "needed/443-always-written" 1 \
-    '    if ! write_file_atomic "$NGINX_CATCHALL_CONF" "$(_nginx_catchall_config "${ports[@]}")"; then' \
-    '    if ! write_file_atomic "$NGINX_CATCHALL_CONF" "$(_nginx_catchall_config 80 443)"; then'
+    '    if ! write_file_atomic "$NGINX_CATCHALL_CONF" "$(_nginx_catchall_config "${groups[@]}")"; then' \
+    '    if ! write_file_atomic "$NGINX_CATCHALL_CONF" "$(_nginx_catchall_config "${groups[@]}" '"'"'*:443'"'"')"; then'
+
+run_case "needed/v6-always-written" 1 \
+    '    if ! write_file_atomic "$NGINX_CATCHALL_CONF" "$(_nginx_catchall_config "${groups[@]}")"; then' \
+    '    if ! write_file_atomic "$NGINX_CATCHALL_CONF" "$(_nginx_catchall_config "${groups[@]}" '"'"'[::]:80'"'"')"; then'
 
 run_case "needed/cert-always-made" 1 \
-    '    if [[ " ${ports[*]} " == *" 443 "* ]] && ! _nginx_ensure_catchall_cert; then' \
+    '    if [[ " ${groups[*]} " == *":443 "* ]] && ! _nginx_ensure_catchall_cert; then' \
     '    if ! _nginx_ensure_catchall_cert; then'
 
-# A rerun rewrites its own file whole: the port it covered before must stay in it.
-run_case "own/covered-port-dropped" 1 \
-    '            *" 80only")  want+="80 " ;;' \
-    '            *" 80only")  ;;'
+# A covered group written again is the duplicate default_server nginx rejects.
+run_case "missing/covered-group-rewritten" 1 \
+    '    missing=$(_nginx_catchall_coverage_from_text "$NGINX_DUMP" groups | awk -F'"'"'\t'"'"' '"'"'$3 == "missing"'"'"')' \
+    '    missing=$(_nginx_catchall_coverage_from_text "$NGINX_DUMP" groups)'
+
+# A covered host gets a header-only file and a reload it did not need.
+run_case "covered/rewritten-anyway" 1 \
+    '    _nginx_catchall_covered "$(_nginx_catchall_coverage_from_text "$NGINX_DUMP")" && return 0' \
+    '    :'
+
+# A rerun rewrites its own file whole: the group it covered before must stay in it.
+run_case "own/covered-group-dropped" 1 \
+    '            | awk -F'"'"'\t'"'"' '"'"'$3 == "covered" { print $1 "\t" $2 }'"'"')' \
+    '            | awk -F'"'"'\t'"'"' '"'"'$3 == "none" { print $1 "\t" $2 }'"'"')'
 
 # ---- the audit: no fix offered where its default_server is a duplicate --------
 
@@ -173,6 +198,16 @@ run_case "own/covered-port-dropped" 1 \
 run_case "rival/fix-offered-anyway" 1 \
     '        fix_id=""' \
     '        :'
+
+# A site served only as the default, under server_name _: the catchall closes it.
+run_case "unnamed/fix-not-refused" 1 \
+    '            unnamed) i18n '"'"'nginx.catchall_unnamed'"'"' "addr=$k" "names=${names:--}"; return 1 ;;' \
+    '            unnamed) ;;'
+
+# An address nginx holds no socket for: the catchall would load only at the next start.
+run_case "unheld/not-asked" 1 \
+    '    if unloaded=$(_nginx_unloaded_listens); then' \
+    '    if false; then'
 
 # Occurrence 2 is the fix; 1 is the audit. A config nginx rejects must stop the
 # fix before anything is staged.
@@ -187,12 +222,17 @@ run_case "unreadable/audit-grades-anyway" 1 \
 # The files and the running server can differ: the probe is the only thing that
 # notices a reload whose new config failed to bind.
 run_case "probe/not-consulted" 1 \
-    '    _nginx_catchall_live || live=$?' \
-    '    :'
+    '            _nginx_catchall_live 80 "${addrs[i]}" || { live=$?; break; }' \
+    '            :'
+
+# Asked on 127.0.0.1 only: a site on its own address is never asked.
+run_case "probe/wrong-address" 1 \
+    '            _nginx_catchall_live 80 "${addrs[i]}" || { live=$?; break; }' \
+    '            _nginx_catchall_live 80 || { live=$?; break; }'
 
 run_case "probe/hang-read-as-live" 1 \
-    '        0) return 0 ;;' \
-    '        0|2) return 0 ;;'
+    '            0) return 0 ;;' \
+    '            0|2) return 0 ;;'
 
 run_case "probe/answer-read-as-live" 1 \
     '            IFS= read -r -n 1 -t 3 _ <&3 && exit 1' \
@@ -200,7 +240,7 @@ run_case "probe/answer-read-as-live" 1 \
 
 # Port 80 alone is enough only where nginx serves nothing on 443.
 run_case "covered/80-only-never-enough" 1 \
-    '        "both both"|"80 both"|"80 80only") return 0 ;;' \
+    '        none\ *|"80 both"|"80 80only"|"443 both"|"443 443only"|"both both") return 0 ;;' \
     '        "both both"|"80 both") return 0 ;;'
 
 # A swallowed backup failure lets the fix rewrite /etc with no way back.
@@ -224,7 +264,12 @@ run_case "unreadable/audit-complete" 1 \
     '        _module_record_failure nginx query' \
     '        :'
 
-# Nothing served on 443, and the finding still said 80 and 443 both lacked one.
-run_case "audit/80-only-said-both" 1 \
-    "            [[ \"\$coverage\" == 80\\ * ]] && desc_key='nginx.no_catchall_80_desc'" \
-    '            :'
+# The finding names covered addresses too: a site's own address hides among them.
+run_case "audit/covered-listed" 1 \
+    '        | awk -F'"'"'\t'"'"' '"'"'$3 == "missing" { print $1 }'"'"' | join_lines '"'"', '"'"')' \
+    '        | awk -F'"'"'\t'"'"' '"'"'{ print $1 }'"'"' | join_lines '"'"', '"'"')'
+
+# Nothing served outside loopback, and the pass still claimed a catchall was configured.
+run_case "audit/not-needed-titled-configured" 1 \
+    "            *)    desc_key='nginx.catchall_not_needed_desc'; title=\$(i18n 'nginx.catchall_not_needed') ;;" \
+    "            *)    desc_key='nginx.catchall_not_needed_desc' ;;"

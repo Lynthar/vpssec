@@ -14,8 +14,8 @@ run_case "survives/password-assumed" 1 \
     '    pw_ok=1'
 
 run_case "survives/key-not-required-when-passwords-go" 1 \
-    '        _ssh_can_login_with_key "$user" || return 1' \
-    '        :'
+    '    _ssh_can_login_with_key "$user" && key_login=1' \
+    '    key_login=1'
 
 run_case "survives/sudo-path-ignored" 1 \
     '    [[ "$pw_ok" == 1 ]] || sudo_nopasswd_admin "$user"' \
@@ -43,7 +43,7 @@ run_case "rootoff/password-state-assumed" 1 \
     '    pw_after="yes"'
 
 run_case "passwordoff/root-fallback-ignores-refusal" 1 \
-    '        if _ssh_sshd_admits root && _ssh_can_login_with_key root; then' \
+    '        if _ssh_root_key_survives; then' \
     '        if true; then'
 
 # Each SSH fix's rescue confirmation, skipped: the change lands without the
@@ -56,12 +56,28 @@ run_case "rootoff/rescue-confirmation-skipped" 2 \
     '    if ! confirm_critical "$(i18n '"'"'ssh.rescue_port_verify'"'"' "port=$SSH_RESCUE_PORT")"; then' \
     '    if false; then'
 
-# A declined fix keeps the migration: the legacy settings win at the next restart.
-run_case "migrate/declined-not-undone" 1 \
-    '        _ssh_unmigrate_legacy_dropin' \
+# ---- after the reload: the main login is confirmed or the change goes ---------
+
+# Occurrence 1 password-off, 2 root-off: the change stays on the rescue check alone.
+run_case "verify/password-off-main-login-unasked" 1 \
+    '        (( result == 0 )) && { _ssh_confirm_main_login "$survivor" || result=1; }' \
     '        :'
 
-# A written fix is taken for one that wrote nothing: the new drop-in is moved away.
-run_case "migrate/write-not-recorded" 1 \
-    '            SSH_DROPIN_WRITTEN=1' \
-    '            :'
+run_case "verify/root-off-main-login-unasked" 2 \
+    '        (( result == 0 )) && { _ssh_confirm_main_login "$survivor" || result=1; }' \
+    '        :'
+
+# An unconfirmed change left in place: sshd keeps running it.
+run_case "verify/not-reverted" 1 \
+    '    _ssh_revert_unverified' \
+    '    :'
+
+# A reverted change read as the operator's skip, not a failed fix.
+run_case "verify/revert-reads-as-skip" 1 \
+    '    _VPSSEC_DECLINED=0' \
+    '    :'
+
+# A session lost before the answer leaves the change applied.
+run_case "verify/signal-keeps-change" 1 \
+    "    trap '_ssh_revert_unverified; _ssh_close_rescue_port; exit 130' INT TERM HUP" \
+    "    trap '_ssh_close_rescue_port; exit 130' INT TERM HUP"

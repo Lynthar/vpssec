@@ -5,16 +5,22 @@
 # the rule and the rest of the runner's contract are in tools/mutate-suite.sh's header.
 
 run_case "enable/allow-failure-ignored" 1 \
-    '    if ! _ufw_allow_ssh_ports undo < <(_ufw_ssh_ports_unopened); then' \
+    '    if ! _ufw_allow_ssh_ports undo <<< "$plan"; then' \
     '    if false; then'
 
 run_case "helper/allow-failure-ignored" 1 \
-    '        if ! ufw allow "$p/tcp" comment "SSH (vpssec)" >/dev/null; then' \
+    '        if ! ufw allow $rule comment "SSH (vpssec)" >/dev/null; then' \
     '        if false; then'
 
 run_case "helper/undo-not-recorded" 1 \
-    '        _undo+=("ufw delete allow $p/tcp")' \
+    '        _undo+=("ufw delete allow $rule")' \
     '        :'
+
+# The family ufw lacks the rule in gets a rule for both: a decline's undo then deletes
+# the operator's own rule in the other family.
+run_case "helper/one-family-rule-for-both" 1 \
+    '            v6) rule="from ::/0 to any port $p proto tcp" ;;' \
+    '            v6) rule="$p/tcp" ;;'
 
 run_case "enable/confirm-gate-removed" 1 \
     '    if ! confirm_critical "$(i18n '"'"'ufw.confirm_ufw_enable'"'"')"; then' \
@@ -29,8 +35,13 @@ run_case "enable/rescue-rule-auto-deleted" 1 \
     '            ufw delete allow from "$current_ip"'
 
 run_case "enable/rescue-rule-for-unknown-ip" 1 \
-    '    if [[ -n "$current_ip" ]]; then' \
-    '    if true; then'
+    '    if [[ -z "$current_ip" ]]; then' \
+    '    if false; then'
+
+# ufw rewrites the operator's own rule for this address in place, and a decline deletes it.
+run_case "enable/rescue-rule-over-own-rule" 1 \
+    '    elif _ufw_admits_everywhere "$current_ip"; then' \
+    '    elif false; then'
 
 run_case "enable/enable-failure-swallowed" 1 \
     '    if echo "y" | ufw enable >/dev/null; then' \
@@ -41,22 +52,39 @@ run_case "enable/undo-not-recorded" 1 \
     '        :'
 
 run_case "deny/allow-failure-ignored" 2 \
-    '    if ! _ufw_allow_ssh_ports undo < <(_ufw_ssh_ports_unopened); then' \
+    '    if ! _ufw_allow_ssh_ports undo <<< "$plan"; then' \
     '    if false; then'
 
-run_case "deny/ssh-rule-never-added" 1 \
-    '        _ufw_admits_port "$port" open || echo "$port"' \
-    '        :'
+run_case "unopened/ssh-rule-never-added" 1 \
+    '            echo "$port"' \
+    '            :'
 
 # Rules confined to an interface or a source would then count, and the policy
 # flip would cut an operator connected over the public address.
-run_case "deny/open-scope-dropped" 1 \
-    '        _ufw_admits_port "$port" open || echo "$port"' \
-    '        _ufw_admits_port "$port" || echo "$port"'
+run_case "unopened/open-scope-dropped" 1 \
+    '            _ufw_admits_port "$port" open tcp "$fam" || lacking+=("$fam")' \
+    '            _ufw_admits_port "$port" any tcp "$fam" || lacking+=("$fam")'
 
-run_case "deny/idempotence-removed" 1 \
-    '        _ufw_admits_port "$port" open || echo "$port"' \
-    '        echo "$port"'
+run_case "unopened/idempotence-removed" 1 \
+    '            _ufw_admits_port "$port" open tcp "$fam" || lacking+=("$fam")' \
+    '            lacking+=("$fam")'
+
+# SSH the operator confined to the address they are on gains a rule open to everyone.
+run_case "unopened/session-source-ignored" 1 \
+    '        [[ -n "$src" ]] && _ufw_admits_source "$port" "$src" && continue' \
+    '        :'
+
+run_case "enable/session-source-not-passed" 1 \
+    '    plan=$(_ufw_ssh_ports_unopened "$current_ip")' \
+    '    plan=$(_ufw_ssh_ports_unopened)'
+
+run_case "deny/session-source-not-passed" 1 \
+    '    plan=$(_ufw_ssh_ports_unopened "$(get_current_ssh_ip)")' \
+    '    plan=$(_ufw_ssh_ports_unopened)'
+
+run_case "ssh-opened/unsaid" 1 \
+    '    [[ -n "$1" ]] || return 0' \
+    '    return 0'
 
 run_case "deny/outgoing-left-denied" 1 \
     '        ufw default allow outgoing >/dev/null 2>&1 || true' \
@@ -102,14 +130,14 @@ run_case "dispatch/unknown-id-succeeds" 1 \
 # A rescue rule that failed must not be announced as whitelisted: the operator
 # confirms the enable on the strength of that line.
 run_case "enable/rescue-failure-announced-as-done" 1 \
-    "            tty_warn \"\$(i18n 'ufw.rescue_rule_failed' \"ip=\$current_ip\")\"" \
-    "            print_info \"\$(i18n 'ufw.current_ip_whitelisted' \"ip=\$current_ip\")\""
+    "        tty_warn \"\$(i18n 'ufw.rescue_rule_failed' \"ip=\$current_ip\")\"" \
+    "        print_info \"\$(i18n 'ufw.current_ip_whitelisted' \"ip=\$current_ip\")\""
 
 # The failed rescue rule told only through print_*, which --json-only swallows:
 # the operator confirms without knowing nothing but the port rules holds.
 run_case "enable/rescue-failure-swallowed" 1 \
-    "            tty_warn \"\$(i18n 'ufw.rescue_rule_failed' \"ip=\$current_ip\")\"" \
-    "            print_warn \"\$(i18n 'ufw.rescue_rule_failed' \"ip=\$current_ip\")\""
+    "        tty_warn \"\$(i18n 'ufw.rescue_rule_failed' \"ip=\$current_ip\")\"" \
+    "        print_warn \"\$(i18n 'ufw.rescue_rule_failed' \"ip=\$current_ip\")\""
 
 # The confirmation screen: an inactive ufw's `status` lists no rules at all,
 # so the operator confirms blind (it is only offered while ufw is inactive).
@@ -170,14 +198,36 @@ run_case "listeners/list-failure-reads-none" 1 \
     '    listeners=$(_net_list_listeners) || return 0'
 
 run_case "listeners/dhcp-client-named" 1 \
-    '        [[ "${proto%6}/$port" == udp/68 || "${proto%6}/$port" == udp/546 ]] && continue' \
-    '        [[ "${proto%6}/$port" == udp/546 ]] && continue'
+    '            [[ "${proto%6}/$port" == udp/68 || "${proto%6}/$port" == udp/546 ]] && continue' \
+    '            [[ "${proto%6}/$port" == udp/546 ]] && continue'
 
 run_case "listeners/docker-proxy-named" 1 \
-    '        [[ "$proc" == docker-proxy ]] && continue' \
-    '        :'
+    '            [[ "$proc" == docker-proxy ]] && continue' \
+    '            :'
 
 # A TCP rule read as letting in the UDP listener on the same port.
 run_case "listeners/protocol-ignored" 1 \
-    '        _ufw_admits_port "$port" any "${proto%6}" && continue' \
-    '        _ufw_admits_port "$port" any && continue'
+    '            _ufw_admits_port "$port" open "${proto%6}" "$fam" && continue' \
+    '            _ufw_admits_port "$port" open tcp "$fam" && continue'
+
+# One `ufw allow from <ip>` on every port empties the list, and every service is cut unannounced.
+run_case "listeners/confined-rule-counted" 1 \
+    '            _ufw_admits_port "$port" open "${proto%6}" "$fam" && continue' \
+    '            _ufw_admits_port "$port" any "${proto%6}" "$fam" && continue'
+
+run_case "listeners/families-merged" 1 \
+    '            _ufw_admits_port "$port" open "${proto%6}" "$fam" && continue' \
+    '            _ufw_admits_port "$port" open "${proto%6}" && continue'
+
+run_case "listeners/confined-rules-unsaid" 1 \
+    "        [[ -n \"\$rules\" ]] && entry+=\"    \$(i18n 'ufw.listener_confined' \"rules=\$rules\")\"\$'\\n'" \
+    '        :'
+
+run_case "listeners/one-family-unmarked" 1 \
+    '        if [[ "$addr" == "*" && "${cut[$key]}" != "${on[$key]}" ]]; then' \
+    '        if false; then'
+
+# A ufw that would not come up keeps the rules added for it, the rescue rule among them.
+run_case "enable/failed-enable-keeps-rules" 1 \
+    '            _ufw_run_undo "${undo[@]}"' \
+    '            :'

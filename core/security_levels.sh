@@ -23,7 +23,6 @@ declare -gA FIX_SAFE=(
     # Logging - logging configuration
     ["logging.enable_persistent_journal"]="true"
     ["logging.setup_logrotate"]="true"
-    ["logging.install_auditd"]="true"
     ["logging.enable_auditd"]="true"
     ["logging.setup_audit_rules"]="true"
 
@@ -35,7 +34,6 @@ declare -gA FIX_SAFE=(
 
     # Filesystem - permission fixes
     ["filesystem.fix_sensitive_perms"]="true"
-    ["filesystem.fix_umask"]="true"
 
     # SSH - safe settings that don't affect access
     ["ssh.enable_pubkey"]="true"
@@ -46,9 +44,6 @@ declare -gA FIX_SAFE=(
     # UFW - adding rules only
     ["ufw.install"]="true"
     ["ufw.allow_ssh"]="true"
-
-    # enable_live_restore stays CONFIRM: its reload applies every pending
-    # reloadable daemon.json change, not only this one.
 
     # Template generation only
     ["docker.generate_proxy_template"]="true"
@@ -104,9 +99,13 @@ declare -gA FIX_CONFIRM=(
     ["update.install_unattended"]="Installs and enables automatic unattended security updates"
     ["update.enable_unattended"]="Enables automatic unattended installation of security updates"
 
+    # Changes what other accounts can read, for a finding that does not score
+    ["filesystem.fix_umask"]="Sets UMASK 027 in /etc/login.defs: in sessions that apply it through pam_umask (SSH, su, cron), files root creates from then on are 640 and directories 750, so www-data and other users cannot read what root deploys; a rollback restores login.defs, not the modes of files created meanwhile"
+    # Adds a daemon the host did not have
+    ["logging.install_auditd"]="Installs auditd and audispd-plugins, starts the auditd daemon and loads vpssec's audit rules; auditd keeps its own rotated logs under /var/log/audit"
+
     # Requires service restart
     ["docker.enable_no_new_privileges"]="Restarts the Docker daemon, which stops every running container unless live-restore is on; applies only to containers created afterwards"
-    ["docker.enable_live_restore"]="Reloads the Docker daemon (no restart); any other pending reloadable daemon.json change takes effect too"
 
     # Interactive: prompts for a timezone. Offered only where none is set.
     ["timezone.set_timezone"]="Prompts for a new system timezone; log timestamps and cron schedules shift with it"
@@ -114,7 +113,7 @@ declare -gA FIX_CONFIRM=(
     ["alerts.setup_config"]="Asks for a webhook URL and an email address, then writes the alert config and monitor scripts"
 
     # Modifies web server config
-    ["nginx.add_catchall"]="Adds a default server that closes requests for unknown hostnames and bare-IP requests on port 80, and on 443 when nginx already serves 443"
+    ["nginx.add_catchall"]="Adds a default server that closes requests for unknown hostnames and bare-IP requests on each address and port (80, 443) nginx already serves outside loopback"
 
     # Could break old SSH clients
     ["ssh.harden_algorithms"]="Removes SHA-1/MD5 MACs and SHA-1 key exchange from the defaults: clients offering nothing newer can no longer connect"
@@ -274,7 +273,6 @@ declare -gA FIX_TEMPLATE_ONLY=(
 declare -gA FIX_VERIFY=(
     # Both ask the running daemon when it can answer (no-new-privileges from
     # Engine 24), so a setting written but not loaded fails the fix.
-    ["docker.enable_live_restore"]="_docker_check_live_restore"
     ["docker.enable_no_new_privileges"]="_docker_check_no_new_privileges"
 
     # Every fix outside FIX_TEMPLATE_ONLY is here. The predicate is the pass
@@ -461,7 +459,6 @@ declare -gA CHECK_SCORE_CATEGORY=(
     ["docker.no_root_containers"]="conditional"
     ["docker.containers_with_caps"]="conditional"
     ["docker.no_extra_caps"]="conditional"
-    ["docker.no_live_restore"]="info"
     ["docker.no_new_privileges_disabled"]="conditional"
     ["docker.daemon_secure"]="conditional"
     ["docker.sock_perms_loose"]="conditional"

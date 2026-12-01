@@ -26,20 +26,21 @@ setup() {
     _vpssec_stub systemctl
     _nginx_openssl_works
     _nginx_effective_reads_sites_enabled
-    # The running nginx answers as a live catchall would; tests of the probe
-    # itself replace this.
+    # The running nginx answers as a live catchall would, and holds every address
+    # its config lists; tests of the probe and of unheld addresses replace these.
     _nginx_catchall_live() { return 0; }
+    _nginx_unloaded_listens() { :; }
 }
 
 # ---- stubs -----------------------------------------------------------------
 
 # The stub reads sites-enabled, as Debian's nginx.conf does. The baseline vhost
-# serves 443, so the fix owes a catchall on both ports.
+# serves 80 and 443, so the fix owes a catchall on both ports.
 _nginx_effective_reads_sites_enabled() {
     _vpssec_stub_script nginx <<SH
 case "\$*" in
     *-T*)
-        echo 'http { server { listen 443 ssl; server_name app.example.com; return 200 "ok"; } }'
+        echo 'http { server { listen 80; listen 443 ssl; server_name app.example.com; return 200 "ok"; } }'
         cat "$NGINX_SITES_ENABLED"/*.conf 2>/dev/null
         exit 0
         ;;
@@ -55,7 +56,7 @@ _nginx_effective_ignores_sites_enabled() {
     _vpssec_stub_script nginx <<'SH'
 case "$*" in
     *-T*)
-        echo 'http { server { listen 443 ssl; server_name app.example.com; return 200 "ok"; } }'
+        echo 'http { server { listen 80; listen 443 ssl; server_name app.example.com; return 200 "ok"; } }'
         exit 0
         ;;
 esac
@@ -70,7 +71,7 @@ _nginx_test_rejects() {
     _vpssec_stub_script nginx <<SH
 case "\$*" in
     *-T*)
-        echo 'http { server { listen 443 ssl; server_name app.example.com; return 200 "ok"; } }'
+        echo 'http { server { listen 80; listen 443 ssl; server_name app.example.com; return 200 "ok"; } }'
         cat "$NGINX_SITES_ENABLED"/*.conf 2>/dev/null
         exit 0
         ;;
@@ -163,13 +164,13 @@ SH
 }
 
 @test "catchall: an operator's existing config is snapshotted before it is overwritten" {
-    printf 'server { listen 80 default_server; return 301 https://example.com; }\n' \
+    printf 'server { listen 80 default_server; server_name operator.example; return 444; }\n' \
         > "$NGINX_CATCHALL_CONF"
     _vpssec_begin_backup_session
 
     run _nginx_fix_add_catchall
     [ "$status" -eq 0 ]
-    grep -qF 'return 301 https://example.com' "${VPSSEC_BACKUP_SESSION}${NGINX_CATCHALL_CONF}"
+    grep -qF 'server_name operator.example;' "${VPSSEC_BACKUP_SESSION}${NGINX_CATCHALL_CONF}"
 }
 
 # ---- sites-enabled absent --------------------------------------------------
@@ -423,7 +424,7 @@ SH
     # The heredoc expands, so a trailing backslash becomes a line continuation:
     # a multi-line hint in the generated config would be silently glued into one
     # line, taking whatever followed with it.
-    run _nginx_catchall_config 80 443
+    run _nginx_catchall_config '*:80' '*:443'
     [ "$status" -eq 0 ]
     grep -q 'listen 443 ssl default_server;' <<<"$output"
     _vpssec_refute grep -q '\\$' <<<"$output"
@@ -454,7 +455,7 @@ SH
     _vpssec_stub_script nginx <<SH
 case "\$*" in
     *-T*)
-        echo 'http { server { listen 443 ssl; server_name app.example.com; } }'
+        echo 'http { server { listen 80; listen 443 ssl; server_name app.example.com; } }'
         echo 'server { listen 443 ssl default_server; ssl_reject_handshake on; }'
         cat "$NGINX_SITES_ENABLED"/*.conf 2>/dev/null
         ;;
@@ -470,7 +471,7 @@ SH
 @test "catchall: a rerun keeps the port its own file already covered" {
     # An earlier run wrote port 80 only; nginx serves 443 since. The file is
     # rewritten whole, so dropping 80 from it would undo the earlier fix.
-    _nginx_catchall_config 80 > "$NGINX_CATCHALL_CONF"
+    _nginx_catchall_config '*:80' > "$NGINX_CATCHALL_CONF"
     run _nginx_fix_add_catchall
     [ "$status" -eq 0 ]
     grep -q 'listen 80 default_server;' "$NGINX_CATCHALL_CONF"
@@ -509,6 +510,125 @@ SH
     _vpssec_refute grep -q '443' "$NGINX_CATCHALL_CONF"
     [ ! -e "$NGINX_CATCHALL_CERT" ]
     _vpssec_refute _vpssec_stub_called openssl
+}
+
+@test "catchall: only the addresses nginx serves get one: a v4-only site gets no [::]:80" {
+    # Writing [::]:80 there opens a port nginx never listened on.
+    _vpssec_stub_script nginx <<SH
+case "\$*" in
+    *-T*)
+        echo 'http { server { listen 80; server_name app.example.com; } }'
+        cat "$NGINX_SITES_ENABLED"/*.conf 2>/dev/null
+        ;;
+esac
+exit 0
+SH
+    run _nginx_fix_add_catchall
+    [ "$status" -eq 0 ]
+    grep -qxF '    listen 80 default_server;' "$NGINX_CATCHALL_CONF"
+    _vpssec_refute grep -qF '[::]' "$NGINX_CATCHALL_CONF"
+}
+
+@test "catchall: a site on its own address gets the catchall there, asked there" {
+    # *:80 is covered by another file; a second default_server on it would be a duplicate.
+    _vpssec_stub_script nginx <<SH
+case "\$*" in
+    *-T*)
+        echo 'http { server { listen 80 default_server; return 444; } }'
+        echo 'http { server { listen 203.0.113.5:80; server_name site.example; } }'
+        cat "$NGINX_SITES_ENABLED"/*.conf 2>/dev/null
+        ;;
+esac
+exit 0
+SH
+    _nginx_catchall_live() { echo "$*" >> "$BATS_TEST_TMPDIR/probes"; }
+    run _nginx_fix_add_catchall
+    [ "$status" -eq 0 ]
+    grep -qxF '    listen 203.0.113.5:80 default_server;' "$NGINX_CATCHALL_CONF"
+    _vpssec_refute grep -qxF '    listen 80 default_server;' "$NGINX_CATCHALL_CONF"
+    [ "$(cat "$BATS_TEST_TMPDIR/probes")" = "80 203.0.113.5" ]
+}
+
+@test "catchall: refused, with nothing written, where the default it would take over has no name a request matches" {
+    VPSSEC_QUIET_SCAN=0
+    _vpssec_stub_script nginx <<SH
+case "\$*" in
+    *-T*)
+        echo 'http { server { listen 80; server_name _; root /srv/app; } }'
+        cat "$NGINX_SITES_ENABLED"/*.conf 2>/dev/null
+        ;;
+esac
+exit 0
+SH
+    run _nginx_fix_add_catchall
+    [ "$status" -eq 1 ]
+    [ ! -e "$NGINX_CATCHALL_CONF" ]
+    [[ "$output" == *"Give that server the hostnames its visitors use in server_name"* ]]
+}
+
+@test "catchall: refused, with nothing written, where nginx holds no socket for an address it lacks one on" {
+    # A catchall there loads at nginx's next start, if the port is free by then.
+    VPSSEC_QUIET_SCAN=0
+    _nginx_unloaded_listens() { echo '*:80 (app.example.com)'; }
+    run _nginx_fix_add_catchall
+    [ "$status" -eq 1 ]
+    [ ! -e "$NGINX_CATCHALL_CONF" ]
+    [[ "$output" == *"listens on *:80 but nginx holds no socket there"* ]]
+}
+
+@test "catchall: a host already covered gets nothing written" {
+    _vpssec_stub_script nginx <<'SH'
+case "$*" in
+    *-T*) echo 'http { server { listen 80; server_name a.example; } server { listen 80 default_server; return 444; } }' ;;
+esac
+exit 0
+SH
+    run _nginx_fix_add_catchall
+    [ "$status" -eq 0 ]
+    [ ! -e "$NGINX_CATCHALL_CONF" ]
+    _vpssec_refute _vpssec_stub_called systemctl
+}
+
+@test "catchall: sockets that cannot be listed do not stop the fix" {
+    _nginx_unloaded_listens() { return 1; }
+    run _nginx_fix_add_catchall
+    [ "$status" -eq 0 ]
+    [ -f "$NGINX_CATCHALL_CONF" ]
+}
+
+@test "catchall: one the running nginx did not take comes out again, and nginx reloads without it" {
+    # Left on disk it loads at the next start: with :80 held elsewhere, nginx then cannot start.
+    VPSSEC_QUIET_SCAN=0
+    _nginx_catchall_live() { return 1; }
+    run _nginx_fix_add_catchall
+    [ "$status" -eq 1 ]
+    [ ! -e "$NGINX_CATCHALL_CONF" ]
+    [ "$(_vpssec_stub_calls | grep -cx 'systemctl reload nginx')" -eq 2 ]
+    [[ "$output" == *"Removed $NGINX_CATCHALL_CONF again"* ]]
+}
+
+@test "catchall: one the probe cannot confirm comes out again too" {
+    _nginx_catchall_live() { return 2; }
+    run _nginx_fix_add_catchall
+    [ "$status" -eq 1 ]
+    [ ! -e "$NGINX_CATCHALL_CONF" ]
+}
+
+@test "catchall: one the reread config does not show comes out again" {
+    _nginx_effective_ignores_sites_enabled
+    run _nginx_fix_add_catchall
+    [ "$status" -eq 1 ]
+    [ ! -e "$NGINX_CATCHALL_CONF" ]
+}
+
+@test "catchall: an operator's file is kept, and said so, when the catchall is not live" {
+    VPSSEC_QUIET_SCAN=0
+    printf 'server { listen 80 default_server; return 444; }\n' > "$NGINX_CATCHALL_CONF"
+    _nginx_catchall_live() { return 1; }
+    run _nginx_fix_add_catchall
+    [ "$status" -eq 1 ]
+    [ -f "$NGINX_CATCHALL_CONF" ]
+    grep -q 'existed before this run' <<<"$output"
 }
 
 @test "catchall: a config nginx -t rejects is refused before anything is written" {
@@ -565,7 +685,7 @@ _emitted() { jq -r '.[].id' "$VPSSEC_STATE/checks.json"; }
 }
 
 @test "audit: serving 443 without a 443 catchall is still partial" {
-    _nginx_audit_with_dump 'http { server { listen 443 ssl; } server { listen 80 default_server; return 444; } }'
+    _nginx_audit_with_dump 'http { server { listen 443 ssl; server_name a.example; } server { listen 80 default_server; return 444; } }'
     grep -qxF nginx.catchall_partial_80 <<<"$(_emitted)"
     # Nothing holds 443 as default_server, so the fix can add it.
     [ "$(jq -r '.[] | select(.id == "nginx.catchall_partial_80") | .fix_id' "$VPSSEC_STATE/checks.json")" = nginx.add_catchall ]
@@ -579,15 +699,45 @@ _emitted() { jq -r '.[].id' "$VPSSEC_STATE/checks.json"; }
     [[ "$row" == "|"*"Port 80 already has a default_server"*"server_name: _"*"sites-enabled/default"* ]]
 }
 
-@test "audit: where only port 80 is owed a catchall, the finding speaks of port 80 alone" {
+@test "audit: the finding names the addresses that lack a catchall, and only those" {
     # nginx served nothing on 443 (Xray held it), yet the finding said 80 and 443 both lacked one.
     _nginx_audit_with_dump 'http { server { listen 80; server_name a.example; root /srv; } }'
     local row
     row=$(jq -r '.[] | select(.id == "nginx.no_catchall") | "\(.fix_id)|\(.desc)"' "$VPSSEC_STATE/checks.json")
-    [[ "$row" == "nginx.add_catchall|Port 80 has no default server answering unknown hostnames with 444"* ]]
+    [[ "$row" == "nginx.add_catchall|No default server answers unknown hostnames with 444 on *:80. "* ]]
 
     _nginx_audit_with_dump 'http { server { listen 80; listen 443 ssl; server_name a.example; root /srv; } }'
-    [[ "$(jq -r '.[] | select(.id == "nginx.no_catchall") | .desc' "$VPSSEC_STATE/checks.json")" == "Neither port 80 nor port 443"* ]]
+    [[ "$(jq -r '.[] | select(.id == "nginx.no_catchall") | .desc' "$VPSSEC_STATE/checks.json")" == "No default server answers unknown hostnames with 444 on *:80, *:443. "* ]]
+}
+
+@test "audit: nginx serving no public 80 or 443 needs no catchall, and gets no fix" {
+    # A proxy node's fallback site: the fix used to open a new public port 80 there.
+    _nginx_audit_with_dump 'http { server { listen 127.0.0.1:8080; server_name _; root /srv; }
+server { listen unix:/run/nginx-fallback.sock; root /srv; }
+server { listen 8443 ssl; server_name a.example; root /srv; } }'
+    [ "$(jq -r '.[] | select(.module == "nginx" and (.id | test("catchall"))) | "\(.id)|\(.status)|\(.fix_id)|\(.title)"' "$VPSSEC_STATE/checks.json")" = "nginx.catchall_exists|passed||No catchall needed" ]
+}
+
+@test "audit: a site on its own address beside a wildcard catchall is reported, with the fix" {
+    _nginx_audit_with_dump 'http { server { listen 80 default_server; return 444; }
+server { listen 203.0.113.5:80; server_name site.example; root /srv; } }'
+    [ "$(jq -r '.[] | select(.id == "nginx.no_catchall") | "\(.fix_id)|\(.desc)"' "$VPSSEC_STATE/checks.json" | cut -c1-90)" = "nginx.add_catchall|No default server answers unknown hostnames with 444 on 203.0.113.5:80." ]
+}
+
+@test "audit: a site nginx reaches only as the default gets the finding, not a fix that closes it" {
+    # server_name _ matches no request: every visitor reaches it as the default server.
+    _nginx_audit_with_dump 'http { server { listen 80; server_name _; root /srv/app; } }'
+    local row
+    row=$(jq -r '.[] | select(.id == "nginx.no_catchall") | "\(.fix_id)|\(.suggestion)"' "$VPSSEC_STATE/checks.json")
+    [[ "$row" == "|Nginx answers *:80 with a server that has no server_name a request can match (_)"* ]]
+}
+
+@test "audit: no fix where nginx holds no socket for an address that lacks a catchall" {
+    _nginx_unloaded_listens() { echo '*:80 (a.example)'; }
+    _nginx_audit_with_dump 'http { server { listen 80; server_name a.example; root /srv; } }'
+    local row
+    row=$(jq -r '.[] | select(.id == "nginx.no_catchall") | "\(.fix_id)|\(.suggestion)"' "$VPSSEC_STATE/checks.json")
+    [[ "$row" == "|Nginx's config listens on *:80 but nginx holds no socket there"* ]]
 }
 
 @test "audit: a config nginx -t rejects is one finding, with no catchall or DoS verdicts" {

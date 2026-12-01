@@ -1219,11 +1219,13 @@ count_lines() {
 }
 
 # sshd's effective configuration for a connection as user $1 (default: one no
-# Match User block names), Match blocks applied; addr=none never matches Match
-# Address. Plain -T where -C is rejected. Returns 1 when sshd cannot answer.
+# Match User block names) from $SSHD_CONN_ADDR, Match blocks applied; unset, the
+# address is none, which no Match Address matches. Plain -T where -C is rejected.
+# Returns 1 when sshd cannot answer.
 sshd_effective_config() {
-    local dump
-    if dump=$(sshd -T -C "user=${1:-doesnotexist},host=none,addr=none" 2>/dev/null) && [[ -n "$dump" ]]; then
+    local dump addr="${SSHD_CONN_ADDR:-none}"
+    if dump=$(sshd -T -C "user=${1:-doesnotexist},host=${addr},addr=${addr}" 2>/dev/null) \
+        && [[ -n "$dump" ]]; then
         printf '%s\n' "$dump"
         return 0
     fi
@@ -1260,20 +1262,26 @@ sshd_authorized_keys_files() {
 AUTHKEYS_MAX_BYTES=1048576
 
 # Usable public keys in $1: non-comment lines with a key-type token at the start
-# or after an options prefix (counting a commented-out key risks a lockout). A
-# file not regular or over AUTHKEYS_MAX_BYTES is not read: prints 0, returns 2.
+# or after an options prefix (counting a commented-out key risks a lockout). With
+# $2 = login, a key whose options force a command, pin a source or make it a CA is
+# left out: none is a sure shell. A file not regular or over AUTHKEYS_MAX_BYTES is
+# not read: prints 0, returns 2.
 count_authorized_keys() {
-    local file="$1" size
+    local file="$1" mode="${2:-}" size
     [[ -e "$file" ]] || { echo 0; return 0; }
     size=$(stat -L -c %s -- "$file" 2>/dev/null) || size=""
     if [[ ! -f "$file" || ! "$size" =~ ^[0-9]+$ ]] || (( size > AUTHKEYS_MAX_BYTES )); then
         echo 0
         return 2
     fi
-    awk '
+    awk -v mode="$mode" '
         /^[[:space:]]*#/ { next }
         /^[[:space:]]*$/ { next }
-        /(^|[[:space:]])(ssh-|ecdsa-|sk-)/ { c++ }
+        match($0, /(^|[[:space:]])(ssh-|ecdsa-|sk-)/) {
+            opts = tolower(substr($0, 1, RSTART))
+            if (mode == "login" && opts ~ /(^|,)[[:space:]]*(command=|from=|cert-authority)/) next
+            c++
+        }
         END { print c + 0 }
     ' "$file" 2>/dev/null || echo 0
 }

@@ -1,8 +1,9 @@
-# Plant: the stock default site moved out of sites-enabled. It already claims
-# default_server on :80 and the fix does not edit another site's config, so with
-# it in place the audit offers no fix: the catchall would be a duplicate.
+# Plant: the stock default site swapped for a named site on :80, v4 and v6. The stock
+# site claims default_server on :80 and the fix does not edit another site's config,
+# so with it in place the audit offers no fix: the catchall would be a duplicate. With
+# no site at all nginx listens nowhere, and no catchall is owed.
 # Expect: nginx.no_catchall → nginx.add_catchall → nginx.catchall_exists. Nothing
-# then serves 443, so only the :80 server is written. Rollback deletes it (rc 0),
+# serves 443, so only the :80 server is written. Rollback deletes it (rc 0),
 # and postrollback checks nginx still accepts its config — the audit would only
 # say nginx.config_unreadable, not which file broke it.
 TEST_DESC="no catchall: nginx.add_catchall converges; rollback removes it and nginx -t still passes"
@@ -19,17 +20,20 @@ EXPECT_ROLLBACK_RC=0
 
 _DEFAULT="/etc/nginx/sites-enabled/default"
 _SAVED="/tmp/vpssec-mutation-default-site"
+_SITE="/etc/nginx/sites-enabled/vpssec-mutation-site"
 _CATCHALL="/etc/nginx/sites-enabled/99-catchall.conf"
 _SSL="/etc/nginx/ssl"
 
 precheck() {
     command -v nginx >/dev/null 2>&1 && systemctl is-active --quiet nginx 2>/dev/null \
         && [[ -e "$_DEFAULT" ]] && [[ ! -e "$_CATCHALL" && ! -L "$_CATCHALL" ]] \
-        && [[ ! -e "$_SSL/vpssec-catchall.crt" ]]
+        && [[ ! -e "$_SSL/vpssec-catchall.crt" && ! -e "$_SITE" ]]
 }
 
 mutate() {
     mv "$_DEFAULT" "$_SAVED" || return 1
+    echo 'server { listen 80; listen [::]:80; server_name site.example; root /var/www/html; }' \
+        > "$_SITE" || return 1
     nginx -t >/dev/null 2>&1 && systemctl reload nginx >/dev/null 2>&1
 }
 
@@ -38,7 +42,7 @@ postrollback() {
 }
 
 restore() {
-    rm -f "$_CATCHALL" "$_SSL/vpssec-catchall.crt" "$_SSL/vpssec-catchall.key"
+    rm -f "$_CATCHALL" "$_SITE" "$_SSL/vpssec-catchall.crt" "$_SSL/vpssec-catchall.key"
     rmdir "$_SSL" 2>/dev/null
     [[ -e "$_SAVED" || -L "$_SAVED" ]] && mv "$_SAVED" "$_DEFAULT"
     systemctl reload nginx >/dev/null 2>&1

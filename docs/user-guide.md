@@ -292,7 +292,9 @@ ss -tln | grep ':2222 '
   `prohibit-password` 或 `no` 以减少误配置风险）
 
 **自动修复**: `ssh.disable_root_login`（高风险）。先确认存在一个改完之后还能用现有方式
-登录、并能经 sudo 提权的管理员；再起临时救援 sshd，等你手打 `yes` 确认后才写配置
+登录、并能经 sudo 提权的管理员；再起临时救援 sshd，等你手打 `yes` 确认后才写配置。重新加载
+sshd 之后救援端口先不拆，要你在新终端里以那个管理员登进主端口、再手打一次 `yes`；答别的、
+超时没答或当前会话断开，都恢复原来的设置
 
 **修复方法**:
 ```bash
@@ -326,7 +328,9 @@ systemctl reload ssh       # RHEL / Arch 用 sshd
 **通过条件**: 生效值里 `PasswordAuthentication no`，且键盘交互这条路也走不了密码
 
 **自动修复**: `ssh.disable_password_auth`（高风险）。先确认改完之后仍有人能用密钥登录并
-提权，再起临时救援 sshd，等你手打 `yes` 确认。键盘交互那条路开着时它拒绝执行：
+提权，再起临时救援 sshd，等你手打 `yes` 确认；改完同样要你在新终端登进主端口、再确认一次，
+否则恢复原样（见上一节）。只算能给出 shell 的密钥：带 `command=`、`from=` 或 `cert-authority`
+的行不算，`AuthenticationMethods` 要求的每一种方式都得满足。键盘交互那条路开着时它拒绝执行：
 那一项可能是你的第二因素，要不要关由你决定
 
 **修复方法**:
@@ -824,10 +828,14 @@ iptables 都算；只有 fail2ban、Tailscale 自己的链，或者「默认放�
 **自动修复**: `ufw.install`（安全，仅 Debian / Ubuntu）；`ufw.enable`（高风险）。
 装 UFW 要是得先卸掉别的包（Debian 的 ufw 与 `iptables-persistent` 冲突，后者连同开机加载已存规则
 的 `netfilter-persistent` 会被一并卸掉），`ufw.install` 什么都不装，只报出会被卸掉的包；所有装包的
-修复都这样，vpssec 从不替你卸软件包。`ufw.enable` 启用之前先给 sshd 监听的**每一个**端口各加一条放行规则，再给你当前的来源 IP 加一条
-救援规则，列出将要生效的规则，再列出在公网地址上监听、却没有规则放行的服务（启用后外面就连不上；
-DHCP 客户端与 docker-proxy 不算，前者 UFW 自带放行，后者的流量不经 UFW 的入站链），等你手打 `yes`
-才启用。这些服务 vpssec 不替你放行：要继续对外服务的，先自己加规则再回答。UFW 已启用、但有 SSH 端口没被放行时
+修复都这样，vpssec 从不替你卸软件包。`ufw.enable` 启用之前先让 sshd 监听的**每一个**端口都有对全网的放行，
+IPv4、IPv6 两份规则库分开看，缺哪族补哪族（`/etc/default/ufw` 不是 `IPV6=yes` 时 UFW 不管 IPv6，只看 IPv4）；
+你这次登录的来源地址已被既有规则放行的端口不补（见下文 VPN 一段）。再给你当前的来源 IP 加一条救援规则——已有规则
+对这个地址放行全部端口时不加，免得 ufw 把你那条原地改写、你回答 no 时又被一并删掉。然后列出将要生效的规则，再列出
+在公网地址上监听、却没有规则对全网放行的服务（启用后外面就连不上；只被限定来源或网卡的规则放行的，下面注明是哪几条；
+只缺一个地址族的，用那一族的通配地址标出，如 `tcp/80@::`；DHCP 客户端与 docker-proxy 不算，前者 UFW 自带放行，
+后者的流量不经 UFW 的入站链），等你手打 `yes` 才启用。这些服务 vpssec 不替你放行：要继续对外服务的，先自己加规则
+再回答。带日志的规则（`ufw allow log 22/tcp`）与普通放行同等看待，不会被改写。UFW 已启用、但有 SSH 端口没被放行时
 （`ufw.no_ssh_rule`），`ufw.allow_ssh`（安全）只补缺的那几个端口
 
 **修复方法**（Debian / Ubuntu）:
@@ -851,10 +859,14 @@ ufw enable
 ufw status verbose
 ```
 
-SSH 只允许从 VPN 或某个网卡进来的话（例如 Tailscale），放行写成
-`ufw allow in on tailscale0 to any port 22 proto tcp`。`ufw.allow_ssh` 认这类规则，
-不会再加一条对全网开放的；`ufw.enable` 与 `ufw.set_default_deny` 为了不把你锁在外面，
-切换前仍会给每个 SSH 端口补一条对全网的放行，确认能从 VPN 登录后可以自己删掉。
+SSH 只对管理地址或 VPN 开放的话，放行写成 `ufw allow from 203.0.113.0/24 to any port 22 proto tcp`，
+或按网卡写成 `ufw allow in on tailscale0 to any port 22 proto tcp`（例如 Tailscale）。`ufw.allow_ssh`
+认这两类规则，不会再加一条对全网开放的。`ufw.enable` 与 `ufw.set_default_deny` 先看你这次登录的来源地址：
+按 ufw 自上而下的匹配顺序，第一条对得上它的规则放行了这个 SSH 端口，就不补对全网的规则，限定原样保留。
+来源地址拿不到（tmux、mosh、没有登录记录），或者能放行它的只有按网卡、按目的地址的规则（单凭来源地址
+看不出这次连接走的是哪块网卡），为了不把你锁在外面照旧补一条对全网的放行，并在确认前点名
+「SSH 端口 N 将对全网开放」。想保持限定，就回答 no，先给当前来源地址加一条放行再重跑；
+或者确认能从 VPN 登录后自己删掉那条。
 
 RHEL 系用 firewalld：`systemctl enable --now firewalld`，默认区域已放行 `ssh` 服务（22）；
 SSH 改过端口时先 `firewall-cmd --permanent --add-port=<端口>/tcp && firewall-cmd --reload`。
@@ -867,8 +879,8 @@ SSH 改过端口时先 `firewall-cmd --permanent --add-port=<端口>/tcp && fire
 
 **为什么重要**: 默认拒绝策略只允许明确放行的流量通过
 
-**自动修复**: `ufw.set_default_deny`（高风险）。切换前先给每个 sshd 端口加放行规则；
-没有显式放行的在跑服务会被切断，所以确认前同 `ufw.enable` 一样列出在公网监听、却没有规则放行的服务，
+**自动修复**: `ufw.set_default_deny`（高风险）。切换前同 `ufw.enable` 一样给 sshd 端口补放行规则（补哪些、
+哪些不补见上一节）；没有对全网放行的在跑服务会被切断，所以确认前同 `ufw.enable` 一样列出这些服务，
 等你手打 `yes` 才切换
 
 **修复方法**:
@@ -1141,41 +1153,32 @@ docker run --user 1000:1000 myimage
 
 ### 4. 守护进程安全配置检测
 
-**检测内容**: 检查 dockerd **正在用的**两项设置：`live-restore` 与 `no-new-privileges`。
-答案取自 `docker info`，所以只写进 `daemon.json`、还没加载的设置不算数；dockerd 没在跑时
-才退回去读配置
+**检测内容**: 检查 dockerd **正在用的** `no-new-privileges`：新容器里的进程不能再通过 setuid
+等方式提权。答案取自 `docker info`（Engine 24 起），所以只写进 `daemon.json`、还没加载的设置
+不算数；更老的 dockerd 或 dockerd 没在跑时才退回去读配置。设置必须重启 dockerd 才生效，且只对
+此后新建的容器生效
 
-| 设置 | 作用 | 怎么生效 |
-|------|------|----------|
-| `"live-restore": true` | dockerd 停掉或重启时，容器继续运行 | `systemctl reload docker`，不影响运行中的容器 |
-| `"no-new-privileges": true` | 新容器里的进程不能再通过 setuid 等方式提权 | 必须重启 dockerd；只对此后新建的容器生效 |
+`live-restore` 不检查：它只决定 dockerd 重启时容器是否继续跑，在 Swarm 节点上开了它，dockerd
+下次启动直接退出。修复时会读它，用来在确认里说清这次重启停不停容器
 
-**自动修复**: `docker.enable_live_restore`（需确认，写入后 reload）；
-`docker.enable_no_new_privileges`（需确认，要手打 `yes` 才重启 dockerd）。两项都把设置合并进
+**自动修复**: `docker.enable_no_new_privileges`（需确认，要手打 `yes` 才重启 dockerd）。设置合并进
 现有的 `daemon.json`，保留文件原来的权限与属主（它可能存着镜像仓库或代理的凭据）
 
 **snap 版 Docker**（`snap install docker`）：守护进程读的是 `/var/snap/docker/current/config/daemon.json`，
-单元是 `snap.docker.dockerd`，所以上面两个修复都不提议，照下面的步骤手动改：`f` 换成那个文件；
-live-restore 用 `systemctl kill -s HUP --kill-whom=main snap.docker.dockerd` 重新加载（容器照跑），
-no-new-privileges 用 `snap restart docker` 重启。审计时要让 `docker` 指向 snap 版：
+单元是 `snap.docker.dockerd`，所以不提议修复，照下面的步骤手动改：`f` 换成那个文件，重启用
+`snap restart docker`。审计时要让 `docker` 指向 snap 版：
 `sudo env PATH="$PATH:/snap/bin" vpssec audit`（Debian 的 sudo 不带 `/snap/bin`）
 
 **修复方法**:
 ```bash
-# 0. dockerd 的命令行上已经带了同名参数（例如 --live-restore）时，改 unit 里那个参数，
+# 0. dockerd 的命令行上已经带了同名参数（--no-new-privileges）时，改 unit 里那个参数，
 #    不要再写进 daemon.json：两处同时设置，dockerd 拒绝启动
 systemctl show -p ExecStart docker
 
-# 1. 先开 live-restore：合并进现有文件，不要整份覆盖；
-#    写回用 cat >，文件原来的权限与属主保持不变
+# 1. 合并进现有文件，不要整份覆盖；写回用 cat >，文件原来的权限与属主保持不变。
+#    重启会停掉所有容器（live-restore 已生效时除外），没设重启策略的不会自己再起
 f=/etc/docker/daemon.json
 [ -f "$f" ] || echo '{}' > "$f"
-jq '. + {"live-restore": true}' "$f" > /tmp/daemon.json.new && cat /tmp/daemon.json.new > "$f"
-systemctl reload docker
-docker info --format '{{.LiveRestoreEnabled}}'      # 应为 true
-
-# 2. 再开 no-new-privileges。它要重启 dockerd：live-restore 已经生效时容器不停；
-#    否则所有容器都会停掉，没设重启策略的不会自己再起
 jq '. + {"no-new-privileges": true}' "$f" > /tmp/daemon.json.new && cat /tmp/daemon.json.new > "$f"
 systemctl restart docker
 docker info --format '{{json .SecurityOptions}}'   # Engine 24 起应含 name=no-new-privileges
@@ -1405,7 +1408,7 @@ vpssec [mode] [options]
 |---|---|
 | `audit` | 只读审计（默认模式） |
 | `guide` | 交互式加固向导（会修改系统） |
-| `rollback [TS]` | 回滚到指定时间戳的备份；省略 `TS` 进入交互选择，整批回滚过的会话在列表里标着回滚时间 |
+| `rollback [TS]` | 回滚到指定时间戳的备份；省略 `TS` 进入交互选择，整批回滚过的会话在列表里标着回滚时间。更晚、还没回滚的会话改过同样的文件时，先点名它们再问一次：要回到原样，从最新的会话倒序回滚 |
 | `status` | 显示版本与有没有新版本；以 root 运行时还显示上次审计的时间与得分（有模块没跑完会注明）、上次应用修复的时间、备份会话数与位置——状态目录只归 root 可读 |
 | `help [MODULE]` | 列出所有模块和 `fix_id`；带模块名时显示该模块的详情（不需要 root，不会改系统） |
 

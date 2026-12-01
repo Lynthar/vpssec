@@ -14,7 +14,6 @@ setup() {
     SSH_CONFIG="$etc/ssh/sshd_config"
     SSH_DROPIN_DIR="$etc/ssh/sshd_config.d"
     SSH_HARDENING_DROPIN="$SSH_DROPIN_DIR/00-vpssec-hardening.conf"
-    SSH_HARDENING_DROPIN_LEGACY="$SSH_DROPIN_DIR/99-vpssec-hardening.conf"
     mkdir -p "$SSH_DROPIN_DIR"
     export TMPDIR="$BATS_TEST_TMPDIR"
     # Debian's stock main file: drop-ins first, then its own two settings.
@@ -342,4 +341,58 @@ id() {
     [ "$status" -eq 1 ]
     [ ! -e "$SSH_HARDENING_DROPIN" ]
     [ ! -e "$BATS_TEST_TMPDIR/rescue-up" ]
+}
+
+# ---- what the gate counts as a way back in -----------------------------
+
+@test "keys: a key that forces a command, pins a source or is a CA does not count for the gate" {
+    _account alice /bin/bash
+    _key alice .ssh/authorized_keys \
+        'command="echo Please login as the user \"debian\"" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample root' \
+        'from="198.51.100.7" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample alice@office' \
+        'cert-authority,principals="alice" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample ca'
+    _vpssec_refute _ssh_can_login_with_key alice
+    # The audit still sees three keys there.
+    _ssh_user_has_key alice
+}
+
+@test "keys: other options leave a key usable for the gate" {
+    _account alice /bin/bash
+    _key alice .ssh/authorized_keys \
+        'restrict,pty,expiry-time="29990101" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample alice@laptop'
+    _ssh_can_login_with_key alice
+}
+
+@test "survives: AuthenticationMethods publickey leaves a password-only admin no way in" {
+    _account alice /bin/bash
+    _TEST_ADMINS=alice
+    _dropin 10-auth.conf 'AuthenticationMethods publickey'
+    _vpssec_refute _ssh_admin_survives alice yes
+    _key alice
+    _ssh_admin_survives alice yes
+}
+
+@test "survives: a list that needs both a key and a password needs both after the change" {
+    _account alice /bin/bash
+    _key alice
+    _dropin 10-auth.conf 'AuthenticationMethods publickey,password'
+    _ssh_admin_survives alice yes
+    _vpssec_refute _ssh_admin_survives alice no
+}
+
+@test "survives: a Match Address block for this session's address is applied" {
+    # sshd -T answers for the connection it is told about; addr=none never
+    # matches Match Address, so a DenyUsers there went unseen.
+    _account alice /bin/bash
+    _key alice
+    _TEST_ADMINS=alice
+    mv "$(_vpssec_stub_dir)/sshd" "$(_vpssec_stub_dir)/sshd-merged"
+    _vpssec_stub_script sshd <<SH
+"$(_vpssec_stub_dir)/sshd-merged" "\$@"
+[[ "\$*" == *addr=203.0.113.9* ]] && echo "denyusers alice"
+exit 0
+SH
+    _vpssec_refute _ssh_surviving_admin no
+    get_current_ssh_ip() { echo "192.0.2.44"; }
+    [ "$(_ssh_surviving_admin no)" = alice ]
 }

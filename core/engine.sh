@@ -650,8 +650,10 @@ execute_fix() {
     fi
 }
 
-# Execute plan
+# Execute plan. $1, when given, is the backup session an interrupted run of this
+# plan opened: a resume continues it, so the plan still rolls back as one.
 execute_plan() {
+    local resume_session="${1:-}"
     local plan=$(state_load_plan)
     local fixes=$(echo "$plan" | jq -r '.fixes')
     local total=$(echo "$fixes" | jq 'length')
@@ -662,7 +664,11 @@ execute_plan() {
     # Open a backup session: every backup_file call by the fixes below lands in
     # this one directory (VPSSEC_BACKUP_SESSION), so a rollback restores the
     # whole plan, not just the files backed up in the last wall-clock second.
-    VPSSEC_BACKUP_SESSION=$(backup_create_session)
+    if [[ -n "$resume_session" ]]; then
+        VPSSEC_BACKUP_SESSION="${VPSSEC_BACKUPS}/${resume_session}"
+    else
+        VPSSEC_BACKUP_SESSION=$(backup_create_session)
+    fi
     log_info "Backup session: $VPSSEC_BACKUP_SESSION"
 
     # Buffered first, then iterated: feeding the loop from `< <(jq ...)` makes
@@ -684,7 +690,7 @@ execute_plan() {
 
         # Save progress
         local completed_json=$(printf '%s\n' "${completed[@]}" | jq -Rs 'split("\n") | map(select(. != ""))')
-        state_save_progress "$fix_id" "$total" "$completed_json"
+        state_save_progress "$fix_id" "$total" "$completed_json" "${VPSSEC_BACKUP_SESSION##*/}"
 
         print_msg ""
         print_info "[$i/$total] $title"
@@ -802,9 +808,12 @@ _guide_resume() {
         return 1
     fi
 
-    local progress completed remaining_fixes remaining_count
+    local progress completed remaining_fixes remaining_count session
     progress=$(state_load_progress)
     completed=$(echo "$progress" | jq -c '.completed // []')
+    # Checked like any session name: it becomes a path the fixes back up into.
+    session=$(echo "$progress" | jq -r '.session // empty')
+    [[ "$session" =~ ^[0-9]{8}_[0-9]{6}$ ]] || session=""
 
     # current_fix is deliberately not in completed, so a mid-fix interrupt
     # re-runs it. The jq variable avoids the name `done`, which trips
@@ -836,7 +845,6 @@ _guide_resume() {
     print_msg ""
 
     # The on-disk plan is trimmed so a second interrupt-then-resume composes.
-    # The interrupted run's backup dir stays rollback-able by its timestamp.
     local resume_plan
     resume_plan=$(echo "$plan" | jq --argjson fixes "$remaining_fixes" \
         '.fixes = $fixes')
@@ -850,7 +858,7 @@ _guide_resume() {
     # Same rc-capture as guide_mode: a failed fix must not abort the
     # completion hint under set -e, but the status must still propagate.
     local plan_rc=0
-    execute_plan || plan_rc=$?
+    execute_plan "$session" || plan_rc=$?
 
     # No re-audit here, matching the normal post-execute_plan flow.
     print_msg ""
@@ -1209,8 +1217,18 @@ rollback_mode() {
         sed -n "s/^$verb /  - /p" <<<"$contents" | tty_out
     done
 
+    local overlaps question
+    question="$(i18n 'common.confirm')?"
+    overlaps=$(_rollback_later_overlaps "$timestamp")
+    if [[ -n "$overlaps" ]]; then
+        tty_say ""
+        tty_warn "$(i18n 'backup.later_sessions_overlap')"
+        sed 's/ /: /; s/^/  - /' <<<"$overlaps" | tty_out
+        question=$(i18n 'backup.rollback_out_of_order')
+    fi
+
     tty_say ""
-    if ! confirm_critical "$(i18n 'common.confirm')?"; then
+    if ! confirm_critical "$question"; then
         print_warn "$(i18n 'common.cancel')"
         return 0
     fi
@@ -1218,6 +1236,21 @@ rollback_mode() {
     local rc=0
     _rollback_session "$timestamp" || rc=$?
     return "$rc"
+}
+
+# "<session> <path>" for each later session, not rolled back, that changed a file
+# session $1 would restore or delete: rolling $1 back first undoes that change too,
+# and rolling the later one back afterwards writes $1's own change back.
+_rollback_later_overlaps() {
+    local ts="$1" later mine
+    mine=$(backup_list_contents "$ts" | sed -nE 's/^(restore|delete) //p' | LC_ALL=C sort -u)
+    [[ -n "$mine" ]] || return 0
+    while IFS= read -r later; do
+        [[ "$later" > "$ts" && -z "$(state_rollback_time "$later")" ]] || continue
+        LC_ALL=C comm -12 <(printf '%s\n' "$mine") \
+            <(backup_list_contents "$later" | sed -nE 's/^(restore|delete) //p' | LC_ALL=C sort -u) \
+            | sed "s|^|$later |"
+    done < <(backup_list | LC_ALL=C sort)
 }
 
 # The menu line for session $1: its change count, and when it was rolled back if it

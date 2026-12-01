@@ -18,75 +18,109 @@ NGINX_CATCHALL_KEY="${NGINX_SSL_DIR}/vpssec-catchall.key"
 
 # --- Nginx Helper Functions ---
 
-# Catchall coverage "<needed> <have>": needed both | 80 (nginx serves 443 or not); have both
-# | 80only | 443only | none by whether each port's default server (its default_server, else
-# its first, as nginx picks) answers 444. $2 = rivals: "<port>\t<name>" per explicit one not.
+# Catchall coverage per listen address:port, each with its own default server: "<needed> <have>",
+# needed (both|80|443|none) the ports nginx serves outside loopback, have the ports whose defaults
+# all answer 444. $2 = groups: "<addr:port> <probe at> covered|missing rival|unnamed|ok|- <names>", tabbed.
 _nginx_catchall_coverage_from_text() {
-    nginx_statements <<<"$1" | WANT="${2:-coverage}" awk -F'\t' '
-        function port(a,   r) {
-            if (a ~ /^unix:/) return ""
-            if (a ~ /^\[/) { r = substr(a, index(a, "]") + 1); return (r ~ /^:/) ? substr(r, 2) : "80" }
-            if (a ~ /:/) { r = a; sub(/.*:/, "", r); return r }
-            return (a ~ /^[0-9]+$/) ? a : "80"
+    nginx_statements <<<"$1" | WANT="${2:-coverage}" LC_ALL=C awk -F'\t' "$NGINX_AWK_LISTEN"'
+        # Server s on group K (P, A from nginx_listen): nginx gives a group only the servers
+        # listing it, so *:80 servers never answer a.b.c.d:80. Loopback needs no catchall.
+        function join(s, dflt,   a) {
+            a = substr(K, 1, length(K) - length(P) - 1)
+            if ((P != "80" && P != "443") || (a !~ /^(\*|\[::\])$/ && (A ~ /^127\./ || A == "::1"))) return
+            if (!(K in port)) { order[++ng] = K; port[K] = P; at[K] = A }
+            on[K, s] = 1
+            if (!(K in first) || s + 0 < first[K] + 0) first[K] = s
+            if (dflt) dflt_of[K] = s
         }
+        # A name a Host header can carry: not empty, _, localhost, nor punctuation alone.
+        function named(list,   n, w, i) {
+            n = split(list, w, " ")
+            for (i = 1; i <= n; i++) if (w[i] ~ /^~/ || (w[i] ~ /[A-Za-z0-9]/ && tolower(w[i]) != "localhost")) return 1
+            return 0
+        }
+        # Answers 444 whatever the Host, so it serves nothing; one refusing only unknown hosts does.
+        function pure(s, p) { return (s in ret) || (p == "443" && (s in rej)) }
         $1 == 0 || $2 ~ /^(stream|mail)(\/|$)/ { next }
-        { c = $2; sub(/^http\//, "", c) }
+        { c = $2; sub(/^http\//, "", c); srv[$1] = 1 }
         $3 == "listen" {
-            n = split($4, w, " ")
-            p = port(w[1]); dflt = 0
-            for (i = 2; i <= n; i++) if (w[i] == "default_server" || w[i] == "default") dflt = 1
-            if (p != "" && !(p in first)) first[p] = $1
-            if (dflt) explicit[p] = 1
-            if (p == "80" && dflt) d80[$1] = 1
-            if (p == "443") { on443[$1] = 1; if (dflt) d443[$1] = 1 }
+            n = split($4, w, " "); udp = 0; dflt = 0; listens[$1] = 1
+            for (i = 2; i <= n; i++) {
+                if (w[i] == "quic" || w[i] == "udp") udp = 1
+                if (w[i] == "default_server" || w[i] == "default") dflt = 1
+            }
+            if (!udp && nginx_listen(w[1])) join($1, dflt)
         }
         # 444 answers unknown hosts at server level, in an if there negating the Host, or
         # in a lone location /: one in /.git beside paths it serves lets them in.
         c == "server" && $3 == "return" && $4 ~ /^444( |$)/ { ret[$1] = 1 }
+        c == "server" && $3 == "return" && $4 ~ /^[45][0-9][0-9]( |$)/ { deny[$1] = 1 }
         c == "server" && $3 == "if" { hostif[$1] = ($4 ~ /^\(\$(http_)?host / && $4 ~ / !(~\*?|=) /) }
-        c == "server/if" && $3 == "return" && $4 ~ /^444( |$)/ && hostif[$1] { ret[$1] = 1 }
+        c == "server/if" && $3 == "return" && $4 ~ /^444( |$)/ && hostif[$1] { hret[$1] = 1 }
         c == "server" && $3 == "location" { nloc[$1]++; if ($4 == "/") root[$1] = $5 }
         c == "server/location" && $3 == "return" && $4 ~ /^444( |$)/ { locret[$1, $5] = 1 }
         # nginx >= 1.19.4 refuses an unknown SNI outright; that covers 443 too.
         $3 == "ssl_reject_handshake" && $4 == "on" { rej[$1] = 1 }
-        $3 == "server_name" { name[$1] = $4 }
+        # Tested before the assignment: mawk creates name[$1] before evaluating the right side.
+        $3 == "server_name" { if ($1 in name) name[$1] = name[$1] " " $4; else name[$1] = $4 }
         END {
             for (s in nloc) if (nloc[s] == 1 && (s in root) && ((s, root[s]) in locret)) ret[s] = 1
-            if (ENVIRON["WANT"] == "rivals") {
-                for (s in d80) if (!(s in ret)) print "80\t" name[s]
-                for (s in d443) if (!((s in ret) || (s in rej))) print "443\t" name[s]
-                exit
+            # A server without listen is on *:80.
+            K = "*:80"; P = "80"; A = "127.0.0.1"
+            for (s in srv) if (!(s in listens)) join(s, 0)
+            for (g = 1; g <= ng; g++) {
+                K = order[g]; P = port[K]
+                d = (K in dflt_of) ? dflt_of[K] : first[K]
+                cov = pure(d, P) || (d in hret)
+                for (s in srv) if (((K, s) in on) && !pure(s, P)) need[P] = 1
+                if (cov) hit[P] = 1; else miss[P] = 1
+                # A default no request names is a site only the default reaches, unless it refuses all.
+                v = (K in dflt_of) ? "rival" : (named(name[d]) || (d in deny)) ? "ok" : "unnamed"
+                v = cov ? "covered\t-" : "missing\t" v
+                if (ENVIRON["WANT"] == "groups") print K "\t" at[K] "\t" v "\t" name[d]
             }
-            if (!("80" in explicit) && ("80" in first)) d80[first["80"]] = 1
-            if (!("443" in explicit) && ("443" in first)) d443[first["443"]] = 1
-            for (s in d80) if (s in ret) c80 = 1
-            for (s in d443) if ((s in ret) || (s in rej)) c443 = 1
-            for (s in on443) if (!((s in d443) && ((s in ret) || (s in rej)))) serves = 1
+            if (ENVIRON["WANT"] == "groups") exit
+            c80 = hit["80"] && !miss["80"]; c443 = hit["443"] && !miss["443"]
             have = (c80 && c443) ? "both" : c80 ? "80only" : c443 ? "443only" : "none"
-            print (serves ? "both" : "80") " " have
+            needed = (need["80"] && need["443"]) ? "both" : need["80"] ? "80" : need["443"] ? "443" : "none"
+            print needed " " have
         }
     '
 }
 
-# Does "<needed> <have>" cover what is needed? Port 443 needs a catchall only
-# where nginx serves it: adding one elsewhere opens 443 to the world, or fails
-# to bind next to whatever already holds it.
+# Does "<needed> <have>" cover what is needed? A port needs a catchall only where nginx serves
+# it outside loopback: one added elsewhere opens the port to the world, or fails to bind.
 _nginx_catchall_covered() {
     case "$1" in
-        "both both"|"80 both"|"80 80only") return 0 ;;
+        none\ *|"80 both"|"80 80only"|"443 both"|"443 443only"|"both both") return 0 ;;
     esac
     return 1
 }
 
-# The ports "<needed> <have>" still lacks a catchall on: 80, 443, or both, in that
-# order. The fix writes only these: a second default_server on a port is rejected.
-_nginx_catchall_missing_ports() {
-    local needed="${1%% *}" have="${1#* }" ports=""
-    [[ "$have" == 80only || "$have" == both ]] || ports="80"
-    if [[ "$needed" == both && "$have" != 443only && "$have" != both ]]; then
-        ports+="${ports:+ }443"
+# The groups the fix writes to, "<addr:port>\t<probe at>" a line: each nginx serves without a
+# catchall. Fails, printing why, where one cannot go: a default_server answering there, a default
+# no request names (it would lose its whole site), or an address nginx holds no socket for.
+_nginx_catchall_targets() {
+    local missing k verdict names unloaded unheld=""
+    missing=$(_nginx_catchall_coverage_from_text "$NGINX_DUMP" groups | awk -F'\t' '$3 == "missing"')
+    [[ -n "$missing" ]] || return 0
+    while IFS=$'\t' read -r k _ _ verdict names; do
+        case "$verdict" in
+            rival)   i18n 'nginx.catchall_rival' "port=${k##*:}" "names=${names:--}"; return 1 ;;
+            unnamed) i18n 'nginx.catchall_unnamed' "addr=$k" "names=${names:--}"; return 1 ;;
+        esac
+    done <<< "$missing"
+    if unloaded=$(_nginx_unloaded_listens); then
+        unloaded=$(cut -d' ' -f1 <<< "$unloaded")
+        while IFS=$'\t' read -r k _; do
+            grep -qxF -- "$k" <<< "$unloaded" && unheld+="${unheld:+, }$k"
+        done <<< "$missing"
     fi
-    echo "$ports"
+    if [[ -n "$unheld" ]]; then
+        i18n 'nginx.catchall_unheld' "list=$unheld"
+        return 1
+    fi
+    cut -f1,2 <<< "$missing"
 }
 
 # FIX_VERIFY predicate for nginx.add_catchall: the audit's own rule, re-read.
@@ -280,50 +314,50 @@ _nginx_audit_listen_loaded() {
 }
 
 _nginx_audit_catchall() {
-    local coverage
+    local coverage title="" desc_key
     coverage=$(_nginx_catchall_coverage_from_text "$NGINX_DUMP")
 
     if _nginx_catchall_covered "$coverage"; then
-        local desc_key='nginx.catchall_both_desc'
-        [[ "$coverage" == 80\ * ]] && desc_key='nginx.catchall_80_desc'
-        check_emit "nginx.catchall_exists" low passed desc="$(i18n "$desc_key")"
-        print_ok "$(i18n 'nginx.catchall_exists')"
+        case "${coverage%% *}" in
+            both) desc_key='nginx.catchall_both_desc' ;;
+            80)   desc_key='nginx.catchall_80_desc' ;;
+            443)  desc_key='nginx.catchall_443_desc' ;;
+            *)    desc_key='nginx.catchall_not_needed_desc'; title=$(i18n 'nginx.catchall_not_needed') ;;
+        esac
+        check_emit "nginx.catchall_exists" low passed title="$title" desc="$(i18n "$desc_key")"
+        print_ok "${title:-$(i18n 'nginx.catchall_exists')}"
         return
     fi
 
-    # The fix adds a default_server on each missing port; where one that serves
-    # requests already sits (Debian's stock site does), nginx rejects the
-    # duplicate, so no fix is offered and the operator is told which server.
-    local fix_id="nginx.add_catchall" suggestion missing rport rnames
-    suggestion=$(i18n 'nginx.fix_add_catchall')
-    missing=$(_nginx_catchall_missing_ports "$coverage")
-    while IFS=$'\t' read -r rport rnames; do
-        [[ -n "$rport" && " $missing " == *" $rport "* ]] || continue
+    # The fix is offered only where it can succeed; otherwise the suggestion names
+    # what stands in its way, and the fix does not edit another site's config.
+    local fix_id="nginx.add_catchall" suggestion list
+    list=$(_nginx_catchall_coverage_from_text "$NGINX_DUMP" groups \
+        | awk -F'\t' '$3 == "missing" { print $1 }' | join_lines ', ')
+    if ! suggestion=$(_nginx_catchall_targets); then
         fix_id=""
-        suggestion=$(i18n 'nginx.catchall_rival' "port=$rport" "names=${rnames:--}")
-        break
-    done <<<"$(_nginx_catchall_coverage_from_text "$NGINX_DUMP" rivals)"
+    else
+        suggestion=$(i18n 'nginx.fix_add_catchall')
+    fi
 
     case "${coverage#* }" in
         80only)
             check_emit "nginx.catchall_partial_80" low failed \
-                desc="$(i18n 'nginx.catchall_partial_80_desc')" \
+                desc="$(i18n 'nginx.catchall_partial_80_desc' "list=$list")" \
                 suggestion="$suggestion" \
                 fix="$fix_id"
             print_severity "low" "$(i18n 'nginx.catchall_partial_80')"
             ;;
         443only)
             check_emit "nginx.catchall_partial_443" low failed \
-                desc="$(i18n 'nginx.catchall_partial_443_desc')" \
+                desc="$(i18n 'nginx.catchall_partial_443_desc' "list=$list")" \
                 suggestion="$suggestion" \
                 fix="$fix_id"
             print_severity "low" "$(i18n 'nginx.catchall_partial_443')"
             ;;
         *)
-            local desc_key='nginx.no_catchall_desc'
-            [[ "$coverage" == 80\ * ]] && desc_key='nginx.no_catchall_80_desc'
             check_emit "nginx.no_catchall" low failed \
-                desc="$(i18n "$desc_key")" \
+                desc="$(i18n 'nginx.no_catchall_desc' "list=$list")" \
                 suggestion="$suggestion" \
                 fix="$fix_id"
             print_severity "low" "$(i18n 'nginx.no_catchall')"
@@ -427,34 +461,37 @@ nginx_fix() {
     esac
 }
 
-# The catchall config text for the ports named in $@ (80, 443). A function so the
-# certificate paths come from the module variables. The heredoc EXPANDS, so no
-# backslash continuations: they glue lines together.
+# The catchall config text for the groups in $@ ("*:80", "[::]:443", "203.0.113.5:80"), one
+# server per port. A function so the certificate paths come from the module variables. The
+# heredocs EXPAND, so no backslash continuations: they glue lines together.
 _nginx_catchall_config() {
+    local k on80="" on443=""
+    for k; do
+        case "$k" in
+            *:80)  on80+="    listen ${k#\*:} default_server;"$'\n' ;;
+            *:443) on443+="    listen ${k#\*:} ssl default_server;"$'\n' ;;
+        esac
+    done
     cat <<EOF
 # vpssec - Nginx catchall configuration
 # Prevents certificate/hostname leakage for unknown requests
 EOF
-    if [[ " $* " == *" 80 "* ]]; then
+    if [[ -n "$on80" ]]; then
         cat <<EOF
 
 server {
-    listen 80 default_server;
-    listen [::]:80 default_server;
-    server_name _;
+${on80}    server_name _;
 
     # Return 444 (connection closed without response)
     return 444;
 }
 EOF
     fi
-    [[ " $* " == *" 443 "* ]] || return 0
+    [[ -n "$on443" ]] || return 0
     cat <<EOF
 
 server {
-    listen 443 ssl default_server;
-    listen [::]:443 ssl default_server;
-    server_name _;
+${on443}    server_name _;
 
     # Self-signed certificate for rejecting unknown hosts. Regenerate with:
     # openssl req -x509 -nodes -days 365 -newkey rsa:2048 -keyout ${NGINX_CATCHALL_KEY} -out ${NGINX_CATCHALL_CERT} -subj "/CN=invalid"
@@ -465,6 +502,17 @@ server {
     return 444;
 }
 EOF
+}
+
+# Takes this run's file back out. One that existed before stays, left to `vpssec rollback`
+# and its snapshot: removing it is not this fix's call. Fails when it stays.
+_nginx_catchall_unstage() {
+    if (( $1 )); then
+        print_warn "$(i18n 'nginx.catchall_conf_kept' "file=$NGINX_CATCHALL_CONF")"
+        return 1
+    fi
+    rm -f "$NGINX_CATCHALL_CONF" || return 1
+    print_info "$(i18n 'nginx.catchall_unstaged' "file=$NGINX_CATCHALL_CONF")"
 }
 
 _nginx_fix_add_catchall() {
@@ -480,37 +528,36 @@ _nginx_fix_add_catchall() {
         return 1
     fi
 
-    # Whether nginx serves 443 decides what to write, so a config nginx cannot
-    # read is refused here, before anything is staged.
+    # Where nginx serves decides what to write, so a config nginx cannot read
+    # is refused here, before anything is staged.
     nginx_dump_reset
     if ! nginx_dump_load; then
         print_error "$(i18n 'nginx.config_unreadable_desc' "error=${NGINX_DUMP_ERROR:-nginx -t}")"
         return 1
     fi
-    local before needed
-    before=$(_nginx_catchall_coverage_from_text "$NGINX_DUMP")
-    needed=${before%% *}
-    [[ "$needed" == both ]] || print_info "$(i18n 'nginx.catchall_80_only')"
+    _nginx_catchall_covered "$(_nginx_catchall_coverage_from_text "$NGINX_DUMP")" && return 0
+    local targets
+    if ! targets=$(_nginx_catchall_targets); then
+        print_error "$targets"
+        return 1
+    fi
 
-    # The ports still uncovered, plus those this file covers already: it is
-    # rewritten whole, while a port another file covers would be a duplicate.
-    local want
-    want=" $(_nginx_catchall_missing_ports "$before") "
+    # The groups still uncovered, plus those this file covers already: it is
+    # rewritten whole, while a group another file covers would be a duplicate.
+    local own="" k a
+    local -a groups=() addrs=()
     if [[ -f "$NGINX_CATCHALL_CONF" ]]; then
-        case "$(_nginx_catchall_coverage_from_text "$(cat "$NGINX_CATCHALL_CONF")")" in
-            *" both")    want+="80 443 " ;;
-            *" 80only")  want+="80 " ;;
-            *" 443only") want+="443 " ;;
-        esac
+        own=$(_nginx_catchall_coverage_from_text "$(cat "$NGINX_CATCHALL_CONF")" groups \
+            | awk -F'\t' '$3 == "covered" { print $1 "\t" $2 }')
     fi
-    local -a ports=()
-    [[ "$want" == *" 80 "* ]] && ports+=(80)
-    [[ "$want" == *" 443 "* ]] && ports+=(443)
-    if [[ "$needed" == both ]] && (( ${#ports[@]} == 1 )); then
-        print_info "$(i18n 'nginx.catchall_one_port' "port=${ports[0]}")"
-    fi
+    while IFS=$'\t' read -r k a; do
+        [[ -n "$k" && " ${groups[*]} " != *" $k "* ]] || continue
+        groups+=("$k")
+        addrs+=("$a")
+    done <<< "$targets"$'\n'"$own"
+    print_info "$(i18n 'nginx.catchall_targets' "list=$(printf '%s\n' "${groups[@]}" | join_lines ', ')")"
 
-    # Decides what the validation-failure path may delete. A dangling link here
+    # Decides what the failure paths may delete. A dangling link here
     # (what an older version's rollback left) counts as absent: the write
     # replaces it, and all it ever did was fail nginx -t.
     local conf_existed=0
@@ -522,18 +569,17 @@ _nginx_fix_add_catchall() {
     backup_file "$NGINX_CATCHALL_CONF" >/dev/null || return 1
     # write_file_atomic creates the parent directory and reports its own
     # failures, so no separate mkdir with a status to discard.
-    if ! write_file_atomic "$NGINX_CATCHALL_CONF" "$(_nginx_catchall_config "${ports[@]}")"; then
+    if ! write_file_atomic "$NGINX_CATCHALL_CONF" "$(_nginx_catchall_config "${groups[@]}")"; then
         print_error "$(i18n 'nginx.catchall_write_failed' "file=$NGINX_CATCHALL_CONF")"
         return 1
     fi
 
-    if [[ " ${ports[*]} " == *" 443 "* ]] && ! _nginx_ensure_catchall_cert; then
+    if [[ " ${groups[*]} " == *":443 "* ]] && ! _nginx_ensure_catchall_cert; then
         return 1
     fi
 
     # On failure, undo only what THIS invocation staged: deleting
-    # unconditionally costs an operator their own pre-existing file. Anything
-    # that pre-existed is left for `vpssec rollback`, which has the snapshot.
+    # unconditionally costs an operator their own pre-existing file.
     local test_output
     if ! test_output=$(_nginx_test_config); then
         print_error "$(i18n 'nginx.nginx_test_failed')"
@@ -541,11 +587,7 @@ _nginx_fix_add_catchall() {
         # the COMMON outcome, and "configuration test failed" alone names
         # neither the file nor the line the operator must decide about.
         [[ -n "$test_output" ]] && print_info "$(i18n 'nginx.nginx_test_output' "msg=$test_output")"
-        if (( conf_existed )); then
-            print_warn "$(i18n 'nginx.catchall_conf_kept' "file=$NGINX_CATCHALL_CONF")"
-        else
-            rm -f "$NGINX_CATCHALL_CONF"
-        fi
+        _nginx_catchall_unstage "$conf_existed"
         return 1
     fi
     print_ok "$(i18n 'nginx.catchall_created' "path=$NGINX_CATCHALL_CONF")"
@@ -561,34 +603,41 @@ _nginx_fix_add_catchall() {
 
     # Two postconditions, because the files and the running server can differ:
     # nginx -t passes and the reload signal returns 0 even when the new config
-    # then fails to bind and the old one keeps serving.
-    local coverage
+    # then fails to bind and the old one keeps serving. Each :80 group is asked.
+    local coverage="" live=0 i
     nginx_dump_reset
     nginx_dump_load && coverage=$(_nginx_catchall_coverage_from_text "$NGINX_DUMP")
-    if ! _nginx_catchall_covered "${coverage:-}"; then
+    if ! _nginx_catchall_covered "$coverage"; then
         print_error "$(i18n 'nginx.catchall_postcondition_failed' "state=${coverage#* }")"
-        return 1
+    else
+        for i in "${!groups[@]}"; do
+            [[ "${groups[i]}" == *:80 ]] || continue
+            _nginx_catchall_live 80 "${addrs[i]}" || { live=$?; break; }
+        done
+        case "$live" in
+            0) return 0 ;;
+            2) print_error "$(i18n 'nginx.catchall_unverified')" ;;
+            *) print_error "$(i18n 'nginx.catchall_not_live')" ;;
+        esac
     fi
-    local live=0
-    _nginx_catchall_live || live=$?
-    case "$live" in
-        0) return 0 ;;
-        2) print_error "$(i18n 'nginx.catchall_unverified')" ;;
-        *) print_error "$(i18n 'nginx.catchall_not_live')" ;;
-    esac
+    # Not in force: left on disk it loads at nginx's next start, where a port it
+    # could not bind now keeps nginx from starting at all.
+    if _nginx_catchall_unstage "$conf_existed" && ! systemctl reload nginx 2>/dev/null; then
+        log_warn "nginx.add_catchall: reload after removing $NGINX_CATCHALL_CONF failed"
+    fi
     return 1
 }
 
-# Ask the running nginx, not its files: an unknown Host on 127.0.0.1:<port, 80>
-# must get no answer. 0 = closed unanswered, 1 = answered or refused, 2 = held
-# open. An answer is retried briefly: a reload hands over to new workers async.
+# Ask the running nginx, not its files: an unknown Host on <$2, 127.0.0.1>:<$1, 80> must get
+# no answer. 0 = closed unanswered, 1 = answered or refused, 2 = held open. An answer is
+# retried briefly: a reload hands over to new workers async.
 _nginx_catchall_live() {
-    local port="${1:-80}" host="vpssec-$RANDOM$RANDOM.invalid" try rc=1
+    local port="${1:-80}" addr="${2:-127.0.0.1}" host="vpssec-$RANDOM$RANDOM.invalid" try rc=1
     for try in 1 2 3 4 5; do
         # A subshell: a peer that closes before the request is written raises
         # SIGPIPE there, not in vpssec, and 141 is exactly that unanswered close.
         (
-            exec 3<>"/dev/tcp/127.0.0.1/$port" || exit 1
+            exec 3<>"/dev/tcp/$addr/$port" || exit 1
             printf 'GET / HTTP/1.0\r\nHost: %s\r\n\r\n' "$host" >&3
             IFS= read -r -n 1 -t 3 _ <&3 && exit 1
             (( $? > 128 )) && exit 2

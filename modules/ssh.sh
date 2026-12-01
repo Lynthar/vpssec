@@ -11,9 +11,6 @@ SSH_DROPIN_DIR="/etc/ssh/sshd_config.d"
 # Include globs in lexical order, so a 99- drop-in loses to cloud-init's.
 # Opposite of sysctl.d. Precedence is still asserted by _ssh_verify_effective.
 SSH_HARDENING_DROPIN="${SSH_DROPIN_DIR}/00-vpssec-hardening.conf"
-# Older vpssec releases wrote the losing `99-` file; migrate it to the new name
-# on first fix so prior settings carry over and the stale (ignored) file goes.
-SSH_HARDENING_DROPIN_LEGACY="${SSH_DROPIN_DIR}/99-vpssec-hardening.conf"
 SSH_RESCUE_PORT=2222     # preferred rescue port; replaced with a free port at open time
 SSH_RESCUE_SSHD="/usr/sbin/sshd"  # absolute: sshd re-executes itself by its own path
 SSH_RESCUE_PID=""        # pid of the rescue sshd we launched (the only kill target)
@@ -21,9 +18,12 @@ SSH_RESCUE_CONFIG=""     # temp rescue config path
 SSH_RESCUE_PIDFILE=""    # temp rescue pidfile path
 SSH_RESCUE_FW_RULE=""    # firewall rule added for the rescue port, for exact teardown
 SSH_RESCUE_WATCHDOG_PID="" # pid of the watchdog that bounds the rescue's lifetime
-# Seconds the rescue may outlive the confirmation window (applying, reloading
-# and verifying the change) before the watchdog tears it down regardless.
+# Seconds the rescue may outlive its two confirmation windows (the rescue check,
+# then the main login after the reload) before the watchdog tears it down regardless.
 SSH_RESCUE_GRACE=120
+# Set from the reload of an access change until the operator says the main port
+# still lets them in: every way out before that answer reverts the change.
+SSH_UNVERIFIED_CHANGE=0
 
 # --- SSH Helper Functions ---
 
@@ -129,16 +129,16 @@ _ssh_get_admin_users() {
 
 # Does this user have a usable key in the file(s) sshd will actually read? A
 # commented-out key, or one in a file StrictModes refuses, reads as no key:
-# counting either toward the password-off gate is a lockout.
+# counting either toward the password-off gate is a lockout. $2 as count_authorized_keys'.
 _ssh_user_has_key() {
-    local user="$1" strict total=0 path n
+    local user="$1" mode="${2:-}" strict total=0 path n
     strict=$(_ssh_get_config "StrictModes" "yes")
     while IFS= read -r path; do
         [[ -n "$path" ]] || continue
         if [[ "${strict,,}" != no ]] && strictmodes_refused_path "$user" "$path" >/dev/null; then
             continue
         fi
-        n=$(count_authorized_keys "$path") || continue
+        n=$(count_authorized_keys "$path" "$mode") || continue
         total=$(( total + n ))
     done < <(sshd_authorized_keys_files "$user")
     [[ "$total" -gt 0 ]]
@@ -166,8 +166,8 @@ _ssh_account_can_login() {
 }
 
 # Can $user log in by key under the CURRENT config, its Match User blocks applied?
-# Needs PubkeyAuthentication on; for root also a PermitRootLogin that permits keys —
-# under "no" root's key is useless and must NOT count toward the gate.
+# Needs PubkeyAuthentication on, a key that gives a shell; for root also a
+# PermitRootLogin that permits keys — under "no" root's key must NOT count.
 _ssh_can_login_with_key() {
     local user="$1"
     _ssh_pubkey_enabled "$user" || return 1
@@ -176,7 +176,7 @@ _ssh_can_login_with_key() {
         prl=$(_ssh_get_config "PermitRootLogin" "prohibit-password" "$user")
         [[ "${prl,,}" == "no" ]] && return 1
     fi
-    _ssh_user_has_key "$user"
+    _ssh_user_has_key "$user" login
 }
 
 # True when $1 has a password hash login and sudo will accept. Empty, `*` and
@@ -326,22 +326,63 @@ _ssh_sshd_admits() {
 
 # Can admin $1 still log in and become root once the change lands, with
 # password authentication then $2 (yes|no)? Needs a login-capable account sshd
-# admits, an auth method it still offers, and a usable password or NOPASSWD for sudo.
+# admits, auth methods it still completes, and a usable password or NOPASSWD for sudo.
 _ssh_admin_survives() {
-    local user="$1" pw_after="$2" pw_ok=0
+    local user="$1" pw_after="$2" pw_ok=0 pw_login=0 key_login=0
     _ssh_account_can_login "$user" || return 1
     _ssh_sshd_admits "$user" || return 1
     _ssh_password_usable "$user" && pw_ok=1
-    if ! [[ "$pw_after" == yes && "$pw_ok" == 1 ]]; then
-        _ssh_can_login_with_key "$user" || return 1
-    fi
+    [[ "$pw_after" == yes && "$pw_ok" == 1 ]] && pw_login=1
+    _ssh_can_login_with_key "$user" && key_login=1
+    _ssh_auth_methods_met "$user" "$pw_login" "$key_login" || return 1
     [[ "$pw_ok" == 1 ]] || sudo_nopasswd_admin "$user"
+}
+
+# Does one of user $1's AuthenticationMethods lists hold only methods it completes:
+# password ($2=1) or publickey ($3=1)? "any" needs either. Methods judged nowhere
+# else (keyboard-interactive, gssapi-with-mic, hostbased) count as met.
+_ssh_auth_methods_met() {
+    local methods list m ok
+    local -a parts=()
+    methods=$(_ssh_get_config "AuthenticationMethods" "any" "$1") || true
+    if [[ "${methods,,}" == any ]]; then
+        (( $2 || $3 ))
+        return
+    fi
+    for list in $methods; do
+        ok=1
+        IFS=, read -ra parts <<<"${list,,}"
+        for m in "${parts[@]}"; do
+            [[ "$m" == publickey ]] && (( ! $3 )) && ok=0
+            [[ "$m" == password ]] && (( ! $2 )) && ok=0
+        done
+        (( ok )) && return 0
+    done
+    return 1
+}
+
+# This session's client address for sshd_effective_config, so the gates apply the
+# Match Address blocks the operator's own logins meet; empty (none) when unknown.
+_ssh_session_addr() {
+    local ip
+    ip=$(get_current_ssh_ip 2>/dev/null) || ip=""
+    validate_ip "$ip" && printf '%s\n' "$ip"
+    return 0
+}
+
+# Root's own key as the way back in once passwords are off: sshd admits root, the
+# key gives a shell and completes its AuthenticationMethods alone.
+_ssh_root_key_survives() {
+    local SSHD_CONN_ADDR
+    SSHD_CONN_ADDR=$(_ssh_session_addr)
+    _ssh_sshd_admits root && _ssh_can_login_with_key root && _ssh_auth_methods_met root 0 1
 }
 
 # First admin from _ssh_get_admin_users that survives the change ($1 as in
 # _ssh_admin_survives); fails when none does.
 _ssh_surviving_admin() {
-    local user
+    local user SSHD_CONN_ADDR
+    SSHD_CONN_ADDR=$(_ssh_session_addr)
     for user in $(_ssh_get_admin_users); do
         if _ssh_admin_survives "$user" "$1"; then
             echo "$user"
@@ -899,11 +940,6 @@ ssh_fix() {
         return 1
     fi
 
-    # Migrate before the lockout gates: they read sshd -T, and the 00- name
-    # makes the legacy settings win. A fix that writes nothing moves it back.
-    SSH_DROPIN_MIGRATED="" SSH_DROPIN_WRITTEN=""
-    _ssh_migrate_legacy_dropin || return 1
-
     case "$fix_id" in
         ssh.disable_password_auth)
             _ssh_fix_disable_password_auth
@@ -934,11 +970,6 @@ ssh_fix() {
             false
             ;;
     esac
-    local rc=$?
-    if [[ -n "$SSH_DROPIN_MIGRATED" && -z "$SSH_DROPIN_WRITTEN" ]]; then
-        _ssh_unmigrate_legacy_dropin
-    fi
-    return "$rc"
 }
 
 # Rescue sshd: a second daemon on a temporary port, up BEFORE any change that
@@ -1115,10 +1146,14 @@ _ssh_open_rescue_port() {
 
     # Standalone, never Include-ing the live sshd_config: that re-imports its
     # Port and any in-flux directive that could block the rescue. Auth is
-    # permissive on purpose; MaxAuthTries and LoginGraceTime bound it.
+    # permissive on purpose; MaxAuthTries and LoginGraceTime bound it. The key
+    # files are the main daemon's, so a key that logs in there logs in here.
+    local akf
+    akf=$(_ssh_get_config "AuthorizedKeysFile" ".ssh/authorized_keys .ssh/authorized_keys2") || true
     cat > "$SSH_RESCUE_CONFIG" <<EOF
 Port $SSH_RESCUE_PORT
 PidFile $SSH_RESCUE_PIDFILE
+AuthorizedKeysFile $akf
 PermitRootLogin yes
 PasswordAuthentication yes
 PubkeyAuthentication yes
@@ -1180,7 +1215,7 @@ _ssh_rescue_pid_running() {
 # to the parent's trap, and must not hold the run lock (fd 200).
 _ssh_rescue_start_watchdog() {
     local parent=$$
-    local limit=$(( VPSSEC_CONFIRM_TIMEOUT + SSH_RESCUE_GRACE ))
+    local limit=$(( 2 * VPSSEC_CONFIRM_TIMEOUT + SSH_RESCUE_GRACE ))
     (
         exec 200>&- </dev/null >/dev/null 2>&1
         trap '' INT HUP
@@ -1242,8 +1277,8 @@ _ssh_rescue_arm_traps() {
     local -a prior_exit=()
     SSH_RESCUE_PRIOR_TRAPS=$(trap -p EXIT INT TERM HUP)
     eval "prior_exit=($(trap -p EXIT))"
-    trap "_ssh_close_rescue_port${prior_exit[2]:+; ${prior_exit[2]}}" EXIT
-    trap '_ssh_close_rescue_port; exit 130' INT TERM HUP
+    trap "_ssh_revert_unverified; _ssh_close_rescue_port${prior_exit[2]:+; ${prior_exit[2]}}" EXIT
+    trap '_ssh_revert_unverified; _ssh_close_rescue_port; exit 130' INT TERM HUP
     SSH_RESCUE_TRAPS_ARMED=1
 }
 
@@ -1252,34 +1287,6 @@ _ssh_rescue_arm_traps() {
 # SSH_LAST_DROPIN_PREV); empty = no call has run yet.
 SSH_LAST_DROPIN_BACKUP=""
 SSH_LAST_DROPIN_PREV=""
-# Set by this ssh_fix call: the legacy file was moved / the drop-in was written.
-SSH_DROPIN_MIGRATED=""
-SSH_DROPIN_WRITTEN=""
-
-# Migrate the legacy 99- drop-in, which loses to 50-cloud-init, to the 00-
-# name, both recorded so a rollback brings 99- back and deletes 00-. A failed
-# mv leaves the legacy file, which a written 00- outranks anyway.
-_ssh_migrate_legacy_dropin() {
-    [[ -f "$SSH_HARDENING_DROPIN_LEGACY" ]] || return 0
-    [[ -e "$SSH_HARDENING_DROPIN" ]] && return 0
-    backup_file "$SSH_HARDENING_DROPIN_LEGACY" >/dev/null || return 1
-    backup_file "$SSH_HARDENING_DROPIN" >/dev/null || return 1
-    if mv "$SSH_HARDENING_DROPIN_LEGACY" "$SSH_HARDENING_DROPIN" 2>/dev/null; then
-        SSH_DROPIN_MIGRATED=1
-        log_info "Migrated legacy SSH hardening drop-in to $SSH_HARDENING_DROPIN"
-    fi
-}
-
-# Undo the migration of a fix that wrote nothing: left in place, the 00- name
-# would apply the legacy settings at the next sshd restart, unverified.
-_ssh_unmigrate_legacy_dropin() {
-    if mv "$SSH_HARDENING_DROPIN" "$SSH_HARDENING_DROPIN_LEGACY" 2>/dev/null; then
-        log_info "Moved the SSH hardening drop-in back to $SSH_HARDENING_DROPIN_LEGACY"
-    else
-        log_warn "Could not move $SSH_HARDENING_DROPIN back to $SSH_HARDENING_DROPIN_LEGACY"
-    fi
-}
-
 # Assert the value the audit will read, through its own getter — the guard
 # against the precedence trap, where a wrong file order or a Match override
 # would otherwise read as success. Compared case-insensitively.
@@ -1351,7 +1358,6 @@ _ssh_write_hardening_config() {
     if sshd -t -f "$temp_file" 2>/dev/null; then
         chmod 644 "$temp_file"
         if mv "$temp_file" "$SSH_HARDENING_DROPIN"; then
-            SSH_DROPIN_WRITTEN=1
             print_ok "$(i18n 'ssh.dropin_created' "path=$SSH_HARDENING_DROPIN")"
             return 0
         else
@@ -1461,7 +1467,7 @@ _ssh_fix_disable_password_auth() {
     # while PermitRootLogin permits key auth.
     local survivor=""
     if ! survivor=$(_ssh_surviving_admin no); then
-        if _ssh_sshd_admits root && _ssh_can_login_with_key root; then
+        if _ssh_root_key_survives; then
             # Root's key is the only way back in — legitimate on a fresh
             # image, but fragile. Warn that disabling root login too would
             # remove this last path.
@@ -1493,10 +1499,10 @@ _ssh_fix_disable_password_auth() {
     fi
 
     if _ssh_dropin_replace PasswordAuthentication "PasswordAuthentication no"; then
-        _ssh_reload_safe PasswordAuthentication no
-        local result=$?
+        local result=0
+        _ssh_reload_safe PasswordAuthentication no || result=1
+        (( result == 0 )) && { _ssh_confirm_main_login "$survivor" || result=1; }
         _ssh_close_rescue_port
-        (( result == 0 )) && _ssh_tell_verify_login "$survivor"
         return $result
     else
         _ssh_close_rescue_port
@@ -1504,12 +1510,34 @@ _ssh_fix_disable_password_auth() {
     fi
 }
 
-# The rescue check above tested the rescue daemon, not the changed main one.
-# Name the account the gate relied on and how to undo from this session.
-_ssh_tell_verify_login() {
+# The rescue check tested the rescue daemon, not the changed main one: with the
+# rescue still up, the operator logs in on the main port as $1, the account the gate
+# relied on. Anything but a typed yes reverts the change; a fix reverted so failed.
+_ssh_confirm_main_login() {
     local ports
     ports=$(get_ssh_ports | paste -sd, -)
-    tty_warn "$(i18n 'ssh.verify_main_login' "user=$1" "port=$ports")"
+    SSH_UNVERIFIED_CHANGE=1
+    if confirm_critical "$(i18n 'ssh.verify_main_login' "user=$1" "port=$ports" \
+        "rescue=$SSH_RESCUE_PORT" "seconds=$VPSSEC_CONFIRM_TIMEOUT")"; then
+        SSH_UNVERIFIED_CHANGE=0
+        return 0
+    fi
+    _ssh_revert_unverified
+    _VPSSEC_DECLINED=0
+    return 1
+}
+
+# Put back the drop-in an unconfirmed access change replaced and reload sshd. A
+# no-op once the change is confirmed or already reverted, so every exit path may call it.
+_ssh_revert_unverified() {
+    (( SSH_UNVERIFIED_CHANGE )) || return 0
+    SSH_UNVERIFIED_CHANGE=0
+    _ssh_rollback_dropin
+    if _ssh_reload_service; then
+        print_warn "$(i18n 'ssh.change_reverted')"
+    else
+        print_error "$(i18n 'ssh.reload_after_rollback_failed')"
+    fi
 }
 
 _ssh_fix_disable_root_login() {
@@ -1545,10 +1573,10 @@ _ssh_fix_disable_root_login() {
     fi
 
     if _ssh_dropin_replace PermitRootLogin "PermitRootLogin no"; then
-        _ssh_reload_safe PermitRootLogin no
-        local result=$?
+        local result=0
+        _ssh_reload_safe PermitRootLogin no || result=1
+        (( result == 0 )) && { _ssh_confirm_main_login "$survivor" || result=1; }
         _ssh_close_rescue_port
-        (( result == 0 )) && _ssh_tell_verify_login "$survivor"
         return $result
     else
         _ssh_close_rescue_port

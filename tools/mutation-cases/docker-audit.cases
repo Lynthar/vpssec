@@ -165,10 +165,6 @@ run_case "snap/etc-file-named" 1 \
     "        printf '%s\\n' \"path=\$DOCKER_SNAP_DATA/current/config/daemon.json\" \\" \
     "        printf '%s\\n' \"path=\$DOCKER_DAEMON_JSON\" \\"
 
-run_case "snap/docker-service-reloaded" 1 \
-    '            "reload=systemctl kill -s HUP --kill-whom=main snap.docker.dockerd" \' \
-    '            "reload=systemctl reload docker" \'
-
 run_case "snap/docker-service-restarted" 1 \
     '            "restart=snap restart docker"' \
     '            "restart=systemctl restart docker"'

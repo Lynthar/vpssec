@@ -2,7 +2,8 @@
 # safety gate requires: a sudo-group member with a usable password, which is
 # both its way in (password login stays on) and its way through sudo.
 # Expect: ssh.root_login_enabled → ssh.disable_root_login → ssh.root_login_disabled,
-# through the rescue sshd and its terminal prompt (FIX_TTY_ANSWERS). Rollback
+# through the rescue sshd and its two terminal prompts, before the change and
+# for the main-port login after it (FIX_TTY_ANSWERS: both yes). Rollback
 # deletes the 00- drop-in, the plant rules again (rc 0).
 TEST_DESC="PermitRootLogin=yes: ssh.disable_root_login converges through its terminal prompt, rollback re-exposes it"
 EXPECT_ID="ssh.root_login_enabled"
@@ -10,7 +11,8 @@ EXPECT_STATUS="failed"
 EXPECT_SEVERITY="high"
 MODULE="ssh"
 FIX_ID="ssh.disable_root_login"
-FIX_TTY_ANSWERS="yes"
+FIX_TTY_ANSWERS="yes
+yes"
 EXPECT_FIXED_ID="ssh.root_login_disabled"
 EXPECT_FIXED_STATUS="passed"
 EXPECT_ROLLBACK_ID="ssh.root_login_enabled"

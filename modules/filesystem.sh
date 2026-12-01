@@ -1263,8 +1263,7 @@ _fs_fix_umask() {
     backup_file "$FS_LOGIN_DEFS" >/dev/null || return 1
 
     # Stage, validate, replace atomically. PAM reads login.defs at every
-    # login, so a partial in-place rewrite is a login-time failure — and this
-    # fix is FIX_SAFE, applied without asking.
+    # login, so a partial in-place rewrite is a login-time failure.
     local staged
     if grep -qE '^UMASK' "$FS_LOGIN_DEFS"; then
         staged=$(sed 's/^UMASK.*/UMASK\t\t027/' "$FS_LOGIN_DEFS") || staged=""

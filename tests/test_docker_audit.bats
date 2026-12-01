@@ -112,7 +112,7 @@ SH
     _emitted | grep -qx 'docker.podman_daemon_not_checked failed'
     [ "${CHECK_SCORE_CATEGORY[docker.podman_daemon_not_checked]}" = "info" ]
     local id
-    for id in docker.no_live_restore docker.no_new_privileges_disabled \
+    for id in docker.no_new_privileges_disabled \
               docker.daemon_secure docker.userns_not_enabled docker.userns_enabled \
               docker.default_bridge_icc_enabled docker.default_bridge_icc_disabled; do
         _vpssec_refute grep -q "$id" <<<"$(_emitted)"
@@ -420,8 +420,14 @@ exit 0
 SH
 }
 
-_daemon_findings="docker.no_live_restore docker.no_new_privileges_disabled
+_daemon_findings="docker.no_new_privileges_disabled
     docker.userns_not_enabled docker.default_bridge_icc_unused"
+
+@test "live-restore off is not a finding: on a Swarm node dockerd will not start with it" {
+    _docker_daemon_defaults /var/lib/docker
+    docker_audit >/dev/null
+    _vpssec_refute grep -q 'live_restore' "$VPSSEC_STATE/checks.json"
+}
 
 @test "snap: no daemon.json fix is offered, and each suggestion names the snap's file" {
     # The snap's dockerd reads its own daemon.json and runs as snap.docker.dockerd: a fix
@@ -433,10 +439,7 @@ _daemon_findings="docker.no_live_restore docker.no_new_privileges_disabled
         _emitted | grep -qx "$id failed"
         [[ "$(_field "$id" suggestion)" == *" /var/snap/docker/current/config/daemon.json"* ]]
     done
-    [ -z "$(_field docker.no_live_restore fix_id)" ]
     [ -z "$(_field docker.no_new_privileges_disabled fix_id)" ]
-    [[ "$(_field docker.no_live_restore suggestion)" == \
-        *": systemctl kill -s HUP --kill-whom=main snap.docker.dockerd" ]]
     [[ "$(_field docker.no_new_privileges_disabled suggestion)" == *": snap restart docker. "* ]]
     _vpssec_refute grep -q "$DOCKER_DAEMON_JSON" "$VPSSEC_STATE/checks.json"
 }
@@ -448,8 +451,6 @@ _daemon_findings="docker.no_live_restore docker.no_new_privileges_disabled
     for id in $_daemon_findings; do
         [[ "$(_field "$id" suggestion)" == *" $DOCKER_DAEMON_JSON"* ]]
     done
-    [ "$(_field docker.no_live_restore fix_id)" = docker.enable_live_restore ]
     [ "$(_field docker.no_new_privileges_disabled fix_id)" = docker.enable_no_new_privileges ]
-    [[ "$(_field docker.no_live_restore suggestion)" == *": systemctl reload docker" ]]
     [[ "$(_field docker.no_new_privileges_disabled suggestion)" == *": systemctl restart docker. "* ]]
 }

@@ -28,8 +28,8 @@ run_case "access/admits-skipped" 1 \
     '    :'
 
 run_case "access/root-fallback-admits-ignored" 1 \
-    '        if _ssh_sshd_admits root && _ssh_can_login_with_key root; then' \
-    '        if _ssh_can_login_with_key root; then'
+    '    _ssh_sshd_admits root && _ssh_can_login_with_key root && _ssh_auth_methods_met root 0 1' \
+    '    _ssh_can_login_with_key root && _ssh_auth_methods_met root 0 1'
 
 run_case "access/deny-users-ignored" 1 \
     '    _ssh_user_list_matches "$user" "$ip" 0 "${deny_u[@]}" && return 1' \
@@ -80,3 +80,28 @@ run_case "cidr/prefix-ignored" 1 \
 run_case "pattern/brackets-as-glob" 1 \
     '            *)       pat+="\\$c" ;;' \
     '            *)       pat+="$c" ;;'
+
+# ---- what counts as a way back in --------------------------------------------
+
+# A key that forces a command or pins a source counted as a shell.
+run_case "keys/restricted-counted" 1 \
+    '    _ssh_user_has_key "$user" login' \
+    '    _ssh_user_has_key "$user"'
+
+# AuthenticationMethods not consulted: one method is taken for enough.
+run_case "methods/ignored" 1 \
+    '    _ssh_auth_methods_met "$user" "$pw_login" "$key_login" || return 1' \
+    '    (( pw_login || key_login )) || return 1'
+
+run_case "methods/publickey-unchecked" 1 \
+    '            [[ "$m" == publickey ]] && (( ! $3 )) && ok=0' \
+    '            :'
+
+run_case "methods/password-unchecked" 1 \
+    '            [[ "$m" == password ]] && (( ! $2 )) && ok=0' \
+    '            :'
+
+# Occurrence 2, the admins' gate: Match Address asked for no address at all.
+run_case "match-address/session-unused" 2 \
+    '    SSHD_CONN_ADDR=$(_ssh_session_addr)' \
+    '    SSHD_CONN_ADDR=""'

@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 # The daemon.json writer and the daemon-setting predicates the engine asserts as
 # FIX_VERIFY postconditions. The running daemon's answer is final wherever it
-# gives one; live-restore is applied by reload, no-new-privileges by restart.
+# gives one; no-new-privileges is applied by a restart.
 
 load helpers.bash
 
@@ -76,7 +76,7 @@ exit 0
 SH
 }
 
-# ---- the audit predicate --------------------------------------------
+# ---- the live-restore predicate, which words the restart prompt ----------
 
 @test "live-restore check: a running daemon answering true passes" {
     _daemon_reports true
@@ -247,55 +247,6 @@ _completed_fixes() {
         "$VPSSEC_STATE/ok.json" 2>/dev/null
 }
 
-@test "live-restore fix: applied by a reload, no restart and no restart prompt" {
-    # live-restore is reloadable; restarting dockerd to apply it stops every
-    # container, because the running daemon does not have live-restore yet.
-    _daemon_picks_up_on reload
-    confirm() { return 0; }
-    confirm_critical() { echo "PROMPTED" >&2; return 1; }
-
-    run execute_fix docker.enable_live_restore
-    [ "$status" -eq 0 ]
-    grep -q 'docker.enable_live_restore' <<<"$(_completed_fixes)"
-    _vpssec_stub_called systemctl 'reload docker$'
-    _vpssec_refute _vpssec_stub_called systemctl 'restart'
-    [[ "$output" != *PROMPTED* ]]
-}
-
-@test "live-restore fix: a reload that fails fails the fix, the setting staged" {
-    # The daemon already answering true isolates the fix's own word from the
-    # engine's postcondition.
-    _vpssec_stub systemctl 1
-    _daemon_reports true
-
-    run _docker_fix_enable_daemon_setting live-restore true
-    [ "$status" -eq 1 ]
-    [[ "$output" == *"$(i18n 'docker.reload_failed')"* ]]
-    jq -e '.["live-restore"] == true' "$DOCKER_DAEMON_JSON"
-}
-
-@test "live-restore fix: a reload the daemon did not act on fails the fix" {
-    # The daemon's answer is the postcondition, not the reload's exit status.
-    _vpssec_stub systemctl 0
-    _daemon_reports false
-    confirm() { return 0; }
-
-    run execute_fix docker.enable_live_restore
-    [ "$status" -eq 1 ]
-    grep -qF 'Fix verify failed: docker.enable_live_restore' "$VPSSEC_LOGS/vpssec.log"
-    _vpssec_refute grep -q 'docker.enable_live_restore' <<<"$(_completed_fixes)"
-}
-
-@test "live-restore fix: the engine asks before applying it, as for any CONFIRM fix" {
-    # It no longer prompts by itself, so it must not skip the engine's prompt.
-    _daemon_picks_up_on reload
-    confirm() { return 1; }
-
-    run execute_fix docker.enable_live_restore
-    [ "$status" -ne 0 ]
-    [ ! -e "$DOCKER_DAEMON_JSON" ]
-}
-
 @test "no-new-privileges fix: accepting the restart succeeds once the daemon reports it" {
     _daemon_picks_up_on restart
     confirm_critical() { return 0; }
@@ -304,6 +255,17 @@ _completed_fixes() {
     [ "$status" -eq 0 ]
     grep -q 'docker.enable_no_new_privileges' <<<"$(_completed_fixes)"
     _vpssec_stub_called systemctl 'restart docker$'
+}
+
+@test "no-new-privileges fix: a restart that fails fails the fix, the setting staged" {
+    _vpssec_stub systemctl 1
+    _daemon_reports false
+    confirm_critical() { return 0; }
+
+    run _docker_fix_enable_daemon_setting no-new-privileges true
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"$(i18n 'docker.restart_failed')"* ]]
+    jq -e '.["no-new-privileges"] == true' "$DOCKER_DAEMON_JSON"
 }
 
 @test "no-new-privileges fix: declining writes nothing and is a skipped fix" {
@@ -372,9 +334,7 @@ _completed_fixes() {
 }
 
 @test "FIX_VERIFY: the declared docker predicates exist once the module is loaded" {
-    [ "$(get_fix_verify docker.enable_live_restore)" = "_docker_check_live_restore" ]
     [ "$(get_fix_verify docker.enable_no_new_privileges)" = "_docker_check_no_new_privileges" ]
-    declare -f _docker_check_live_restore >/dev/null
     declare -f _docker_check_no_new_privileges >/dev/null
 }
 
@@ -385,33 +345,33 @@ _completed_fixes() {
     confirm_critical() { return 0; }
     printf 'this is not json' > "$DOCKER_DAEMON_JSON"
 
-    run _docker_fix_enable_daemon_setting "live-restore" true
+    run _docker_fix_enable_daemon_setting no-new-privileges true
     [ "$status" -eq 1 ]
     [ "$(cat "$DOCKER_DAEMON_JSON")" = "this is not json" ]
 }
 
 @test "daemon.json: existing keys are merged, not replaced" {
-    _daemon_picks_up_on reload
+    _daemon_picks_up_on restart
     confirm_critical() { return 0; }
     printf '{"log-driver": "journald"}\n' > "$DOCKER_DAEMON_JSON"
 
-    run _docker_fix_enable_daemon_setting "live-restore" true
+    run _docker_fix_enable_daemon_setting no-new-privileges true
     [ "$status" -eq 0 ]
     jq -e '.["log-driver"] == "journald"' "$DOCKER_DAEMON_JSON"
-    jq -e '.["live-restore"] == true' "$DOCKER_DAEMON_JSON"
+    jq -e '.["no-new-privileges"] == true' "$DOCKER_DAEMON_JSON"
 }
 
 @test "daemon.json: an existing file is backed up before being edited" {
-    _daemon_picks_up_on reload
+    _daemon_picks_up_on restart
     confirm_critical() { return 0; }
     printf '{"log-driver": "journald"}\n' > "$DOCKER_DAEMON_JSON"
     _vpssec_begin_backup_session
 
-    run _docker_fix_enable_daemon_setting "live-restore" true
+    run _docker_fix_enable_daemon_setting no-new-privileges true
     [ "$status" -eq 0 ]
     [ -f "${VPSSEC_BACKUP_SESSION}${DOCKER_DAEMON_JSON}" ]
     jq -e '.["log-driver"] == "journald"' "${VPSSEC_BACKUP_SESSION}${DOCKER_DAEMON_JSON}"
-    jq -e '.["live-restore"] == null' "${VPSSEC_BACKUP_SESSION}${DOCKER_DAEMON_JSON}"
+    jq -e '.["no-new-privileges"] == null' "${VPSSEC_BACKUP_SESSION}${DOCKER_DAEMON_JSON}"
 }
 
 @test "daemon.json: no staging file is left beside it on the refusal path" {
@@ -419,19 +379,19 @@ _completed_fixes() {
     confirm_critical() { return 0; }
     printf 'not json' > "$DOCKER_DAEMON_JSON"
 
-    run _docker_fix_enable_daemon_setting "live-restore" true
+    run _docker_fix_enable_daemon_setting no-new-privileges true
     [ "$(ls -A "$(dirname "$DOCKER_DAEMON_JSON")")" = "daemon.json" ]
 }
 
 @test "daemon.json: a merge that fails leaves no staging file and no half-written file" {
     # The refusal path above never reaches the merge, so it cannot cover the
     # cleanup there. `[]` separates them: valid JSON passes the refusal guard,
-    # but `.["live-restore"] = true` cannot index an array, so the merge fails.
+    # but `.["no-new-privileges"] = true` cannot index an array, so the merge fails.
     _daemon_reports false
     confirm_critical() { return 0; }
     printf '[]\n' > "$DOCKER_DAEMON_JSON"
 
-    run _docker_fix_enable_daemon_setting "live-restore" true
+    run _docker_fix_enable_daemon_setting no-new-privileges true
 
     [ "$status" -ne 0 ]
     [ "$(ls -A "$(dirname "$DOCKER_DAEMON_JSON")")" = "daemon.json" ]
@@ -442,7 +402,7 @@ _completed_fixes() {
 @test "daemon.json: a 0600 file keeps its mode and owner through the merge" {
     # daemon.json can hold registry or proxy credentials; an operator who
     # locked it down must not find it world-readable after a fix.
-    _daemon_picks_up_on reload
+    _daemon_picks_up_on restart
     confirm_critical() { return 0; }
     printf '{"proxies": {"http-proxy": "http://u:p@proxy.invalid:3128"}}\n' > "$DOCKER_DAEMON_JSON"
     chmod 600 "$DOCKER_DAEMON_JSON"
@@ -453,11 +413,11 @@ _completed_fixes() {
         owner="65534:65534"
     fi
 
-    run _docker_fix_enable_daemon_setting "live-restore" true
+    run _docker_fix_enable_daemon_setting no-new-privileges true
     [ "$status" -eq 0 ]
     [ "$(stat -c '%a' "$DOCKER_DAEMON_JSON")" = "600" ]
     [ "$(stat -c '%u:%g' "$DOCKER_DAEMON_JSON")" = "$owner" ]
-    jq -e '.proxies["http-proxy"] and .["live-restore"] == true' "$DOCKER_DAEMON_JSON"
+    jq -e '.proxies["http-proxy"] and .["no-new-privileges"] == true' "$DOCKER_DAEMON_JSON"
 }
 
 @test "daemon.json: a refused file is not snapshotted into the backup session" {
@@ -469,7 +429,7 @@ _completed_fixes() {
     printf 'not json' > "$DOCKER_DAEMON_JSON"
     _vpssec_begin_backup_session
 
-    run _docker_fix_enable_daemon_setting "live-restore" true
+    run _docker_fix_enable_daemon_setting no-new-privileges true
 
     [ "$status" -ne 0 ]
     [ ! -e "${VPSSEC_BACKUP_SESSION}${DOCKER_DAEMON_JSON}" ]
@@ -483,8 +443,9 @@ _completed_fixes() {
     # directory where the manifest file belongs makes that append fail.
     _vpssec_begin_backup_session
     mkdir -p "$VPSSEC_BACKUP_SESSION/$VPSSEC_CREATED_MANIFEST"
+    confirm_critical() { return 0; }
 
-    run _docker_fix_enable_daemon_setting "live-restore" true
+    run _docker_fix_enable_daemon_setting no-new-privileges true
     [ "$status" -ne 0 ]
     [ ! -f "$DOCKER_DAEMON_JSON" ]
 }

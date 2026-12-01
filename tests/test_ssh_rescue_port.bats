@@ -335,3 +335,24 @@ _caller_with_exit_trap() {
     _keeping_bats_traps _ssh_close_rescue_port
     grep -q 'Google Cloud VPC firewall rule allows TCP 2299' "$BATS_TEST_TMPDIR/said"
 }
+
+@test "rescue open: the rescue reads the key files the main daemon reads" {
+    # With its default it looked in ~/.ssh only, so a key login that works on the
+    # main port failed on the rescue when AuthorizedKeysFile points elsewhere.
+    _log_file=/dev/null
+    _vpssec_stub_script sshd <<'SH'
+[[ "$1" == -T ]] && echo "authorizedkeysfile /etc/ssh/keys/%u .ssh/authorized_keys"
+exit 0
+SH
+    printf '#!/usr/bin/env bash\ncp "$3" "%s"\nexec sleep 300\n' "$BATS_TEST_TMPDIR/rescue.conf" \
+        > "$BATS_TEST_TMPDIR/fake-sshd"
+    chmod +x "$BATS_TEST_TMPDIR/fake-sshd"
+    SSH_RESCUE_SSHD="$BATS_TEST_TMPDIR/fake-sshd"
+    _ssh_pick_rescue_port() { echo 2299; }
+    _ssh_rescue_is_up() { [[ -s "$BATS_TEST_TMPDIR/rescue.conf" ]]; }
+    _ssh_rescue_allow_firewall() { :; }
+
+    _keeping_bats_traps _ssh_open_rescue_port
+    _keeping_bats_traps _ssh_close_rescue_port
+    grep -qx 'AuthorizedKeysFile /etc/ssh/keys/%u .ssh/authorized_keys' "$BATS_TEST_TMPDIR/rescue.conf"
+}

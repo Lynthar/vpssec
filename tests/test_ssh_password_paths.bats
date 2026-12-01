@@ -15,7 +15,6 @@ setup() {
     SSH_CONFIG="$etc/ssh/sshd_config"
     SSH_DROPIN_DIR="$etc/ssh/sshd_config.d"
     SSH_HARDENING_DROPIN="$SSH_DROPIN_DIR/00-vpssec-hardening.conf"
-    SSH_HARDENING_DROPIN_LEGACY="$SSH_DROPIN_DIR/99-vpssec-hardening.conf"
     mkdir -p "$SSH_DROPIN_DIR"
     export SSHD_T_OUT="$BATS_TEST_TMPDIR/sshd-T.out"
     _vpssec_stub_script sshd <<'SH'

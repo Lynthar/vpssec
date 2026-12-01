@@ -12,8 +12,8 @@
 
 # Every write takes backup_file first: an existing drop-in is snapshotted, a new
 # one registered as fix-created, and only that lets a plan-level rollback restore
-# or delete it. Occurrence 2: the migration's identical line comes first.
-run_case "backup/failure-swallowed" 2 \
+# or delete it.
+run_case "backup/failure-swallowed" 1 \
     '    backup_file "$SSH_HARDENING_DROPIN" >/dev/null || return 1' \
     '    backup_file "$SSH_HARDENING_DROPIN" >/dev/null 2>&1 || true'
 
@@ -23,17 +23,7 @@ run_case "backup/new-marker-dropped" 1 \
     '        SSH_LAST_DROPIN_BACKUP="NEW"' \
     '        SSH_LAST_DROPIN_BACKUP=""'
 
-# ---- the legacy migration and a write over this session's own file ------------
-
-# The migration must be undoable: without either snapshot a rollback leaves 00-
-# with the legacy content and no 99-, a config different from before the plan.
-run_case "migrate/legacy-not-backed-up" 1 \
-    '    backup_file "$SSH_HARDENING_DROPIN_LEGACY" >/dev/null || return 1' \
-    '    :'
-
-run_case "migrate/new-name-not-registered" 1 \
-    '    backup_file "$SSH_HARDENING_DROPIN" >/dev/null || return 1' \
-    '    :'
+# ---- a write over this session's own file ------------------------------------
 
 # The write keeps what it replaces; the session copy predates the plan and
 # would also undo the fixes before it.

@@ -732,3 +732,37 @@ _leftover_progress() {
     run ui_confirm_execute
     [ "$status" -eq 1 ]
 }
+
+@test "a resumed plan keeps backing up into the session it began, so one rollback undoes it" {
+    # A second session would hold the files as the killed run left them, and
+    # rolling back the first one alone would leave those half-made changes.
+    export VPSSEC_YES=1
+    FIX_SAFE["fake.one"]="test fixture"
+    FIX_SAFE["fake.two"]="test fixture"
+    VPSSEC_MODULE_LOADED[fake]=1
+    local one="$BATS_TEST_TMPDIR/one.conf" two="$BATS_TEST_TMPDIR/two.conf"
+    echo orig > "$one"
+    echo orig > "$two"
+    fake_fix() {
+        case "$1" in
+            fake.one) backup_file "$one" >/dev/null; echo changed > "$one" ;;
+            fake.two) backup_file "$two" >/dev/null; echo half > "$two"; kill -9 "$BASHPID" ;;
+        esac
+    }
+    state_save_plan "$(jq -n '{timestamp: "t", fixes: [
+        {id: "fake.a", module: "fake", severity: "low", status: "failed",
+         title: "a", desc: "", suggestion: "", fix_id: "fake.one"},
+        {id: "fake.b", module: "fake", severity: "low", status: "failed",
+         title: "b", desc: "", suggestion: "", fix_id: "fake.two"}]}')"
+    run execute_plan
+    [ "$status" -eq 137 ]
+    sleep 1   # a new session would get a new name
+    fake_fix() { [[ "$1" == fake.two ]] && { backup_file "$two" >/dev/null; echo changed > "$two"; }; return 0; }
+
+    run _guide_resume
+    [ "$status" -eq 0 ]
+    [ "$(backup_list | grep -c .)" -eq 1 ]
+    backup_restore "$(backup_list)"
+    [ "$(cat "$one")" = orig ]
+    [ "$(cat "$two")" = orig ]
+}

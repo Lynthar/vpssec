@@ -63,15 +63,13 @@ _docker_is_snap() {
 }
 
 # i18n params for a daemon setting's suggestion: the daemon.json the answering dockerd
-# reads, and the commands that reload and restart it.
+# reads, and the command that restarts it.
 _docker_daemon_where() {
     if _docker_is_snap; then
         printf '%s\n' "path=$DOCKER_SNAP_DATA/current/config/daemon.json" \
-            "reload=systemctl kill -s HUP --kill-whom=main snap.docker.dockerd" \
             "restart=snap restart docker"
     else
-        printf '%s\n' "path=$DOCKER_DAEMON_JSON" "reload=systemctl reload docker" \
-            "restart=systemctl restart docker"
+        printf '%s\n' "path=$DOCKER_DAEMON_JSON" "restart=systemctl restart docker"
     fi
 }
 
@@ -534,20 +532,9 @@ _docker_audit_daemon_settings() {
     local issues=0 snap=0 fix_id=""
     local -a where=()
     mapfile -t where < <(_docker_daemon_where)
-    # Both fixes write $DOCKER_DAEMON_JSON and restart docker.service, which the docker snap
-    # does not use: there the suggestion names its own file and commands instead.
+    # The fix writes $DOCKER_DAEMON_JSON and restarts docker.service, which the docker snap
+    # does not use: there the suggestion names its own file and command instead.
     _docker_is_snap && snap=1
-
-    # Check live-restore
-    if ! _docker_check_live_restore; then
-        ((snap)) || fix_id="docker.enable_live_restore"
-        check_emit "docker.no_live_restore" low failed \
-            desc="$(i18n 'docker.no_live_restore_desc')" \
-            suggestion="$(i18n 'docker.no_live_restore_suggestion' "${where[@]}")" \
-            fix="$fix_id"
-        print_severity "low" "$(i18n 'docker.no_live_restore')"
-        ((issues++)) || true
-    fi
 
     # Check no-new-privileges
     if ! _docker_check_no_new_privileges; then
@@ -739,9 +726,6 @@ docker_fix() {
         docker.generate_proxy_template)
             _docker_fix_generate_proxy_template
             ;;
-        docker.enable_live_restore)
-            _docker_fix_enable_daemon_setting "live-restore" true
-            ;;
         docker.enable_no_new_privileges)
             _docker_fix_enable_daemon_setting "no-new-privileges" true
             ;;
@@ -889,16 +873,13 @@ _docker_fix_enable_daemon_setting() {
         return 1
     fi
 
-    # live-restore reloads with every container running; anything else needs a restart,
-    # which stops every container unless live-restore is on. Asked before the write, so
-    # a "no" leaves the host as it was: a skipped fix (confirm_critical ignores --yes).
-    if [[ "$setting" != "live-restore" ]]; then
-        local confirm_key="docker.confirm_restart"
-        _docker_check_live_restore && confirm_key="docker.confirm_restart_live"
-        if ! confirm_critical "$(i18n "$confirm_key")"; then
-            print_warn "$(i18n 'docker.restart_skipped')"
-            return 1
-        fi
+    # The restart stops every container unless live-restore is on. Asked before the write,
+    # so a "no" leaves the host as it was: a skipped fix (confirm_critical ignores --yes).
+    local confirm_key="docker.confirm_restart"
+    _docker_check_live_restore && confirm_key="docker.confirm_restart_live"
+    if ! confirm_critical "$(i18n "$confirm_key")"; then
+        print_warn "$(i18n 'docker.restart_skipped')"
+        return 1
     fi
 
     # UNCONDITIONAL, covering BOTH branches below: for an absent path
@@ -926,14 +907,6 @@ _docker_fix_enable_daemon_setting() {
 
     print_ok "$(i18n 'docker.daemon_updated')"
 
-    if [[ "$setting" == "live-restore" ]]; then
-        if systemctl reload docker 2>/dev/null; then
-            print_ok "$(i18n 'docker.reloaded')"
-            return 0
-        fi
-        print_error "$(i18n 'docker.reload_failed')"
-        return 1
-    fi
     if ! systemctl restart docker 2>/dev/null; then
         print_error "$(i18n 'docker.restart_failed')"
         return 1

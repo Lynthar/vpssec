@@ -319,3 +319,34 @@ _emitted_check_ids() {
         false
     fi
 }
+
+# SAFE fixes are preselected and applied without a question; for a finding that
+# does not score, only these may be SAFE, each for the reason beside it.
+@test "a fix offered for an unscored finding is not applied unasked" {
+    local -A allowed=(
+        [backup.generate_templates]="writes templates for the operator to review"
+        [logging.enable_auditd]="starts an auditd the operator installed"
+        [logging.setup_audit_rules]="writes only vpssec's own rules file"
+        [ssh.set_login_grace_time]="an sshd drop-in setting; every login keeps working"
+        [ssh.disable_x11_forwarding]="an sshd drop-in setting; every login keeps working"
+        [timezone.set_locale]="acts only where no locale is set"
+        [timezone.set_rtc_utc]="acts only where the RTC keeps local time"
+    )
+    local -A safe=() scored=()
+    local k id fix stray=""
+    while read -r k; do safe[$k]=1; done < <(_map_keys FIX_SAFE)
+    while read -r k; do scored[$k]=1; done < <(bash -c '
+        source "$1"
+        for k in "${!CHECK_SCORE_CATEGORY[@]}"; do
+            [[ ${CHECK_SCORE_CATEGORY[$k]} != info ]] && echo "$k"
+        done' _ "$SL")
+    while IFS=$'\t' read -r id fix _; do
+        [[ -n "$fix" && -n "${safe[$fix]:-}" && -z "${scored[$id]:-}" ]] || continue
+        [[ -n "${allowed[$fix]:-}" ]] || stray+="  $id -> $fix"$'\n'
+    done < <(_emitted_sites "$REPO"/modules/*.sh "$REPO"/core/*.sh)
+    if [[ -n "$stray" ]]; then
+        echo "SAFE fix on an unscored finding: classify it CONFIRM with a warning"
+        printf '%s' "$stray"
+        false
+    fi
+}

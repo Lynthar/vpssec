@@ -32,16 +32,16 @@ _setup_docker() {
     _load_module docker
     DOCKER_DAEMON_JSON="$etc/docker/daemon.json"
     _vpssec_stub systemctl
-    # confirm_critical reads /dev/tty; a plain "no" keeps the restart out of
-    # the way without changing which branch writes the file.
-    confirm_critical() { return 1; }
+    # confirm_critical reads /dev/tty; the restart it asks about goes to the
+    # systemctl stub.
+    confirm_critical() { return 0; }
 }
 
 @test "docker: a first-run daemon.json is tracked, so a rollback can delete it" {
     _setup_docker
     snap=$(_vpssec_tree_snapshot "$etc")
 
-    run _docker_fix_enable_daemon_setting "live-restore" "true"
+    run _docker_fix_enable_daemon_setting no-new-privileges true
 
     [ -f "$DOCKER_DAEMON_JSON" ]
     _vpssec_assert_created_contract "$etc" "$snap"
@@ -49,7 +49,7 @@ _setup_docker() {
 
 @test "docker: rollback removes the daemon.json this fix created" {
     _setup_docker
-    _docker_fix_enable_daemon_setting "live-restore" "true" || true
+    _docker_fix_enable_daemon_setting no-new-privileges true || true
     [ -f "$DOCKER_DAEMON_JSON" ]
 
     run backup_restore "$VPSSEC_TEST_BACKUP_SESSION_TS"
@@ -67,12 +67,12 @@ _setup_docker() {
     mkdir -p "$(dirname "$DOCKER_DAEMON_JSON")"
     printf '%s' '{"log-driver":"journald"}' > "$DOCKER_DAEMON_JSON"
 
-    _docker_fix_enable_daemon_setting "live-restore" "true" || true
+    _docker_fix_enable_daemon_setting no-new-privileges true || true
 
     # Assert the fix did its job BEFORE asserting the rollback undoes it: a test
     # that only inspects the post-restore file passes just as happily when the fix
     # wrote nothing at all, because the restored content is the same either way.
-    grep -q 'live-restore' "$DOCKER_DAEMON_JSON"
+    grep -q 'no-new-privileges' "$DOCKER_DAEMON_JSON"
     grep -q 'journald' "$DOCKER_DAEMON_JSON"
 
     # Tracking a pre-existing file would make the rollback DELETE the
@@ -81,7 +81,7 @@ _setup_docker() {
     backup_restore "$VPSSEC_TEST_BACKUP_SESSION_TS"
     [ -f "$DOCKER_DAEMON_JSON" ]
     grep -q 'journald' "$DOCKER_DAEMON_JSON"
-    _vpssec_refute grep -q 'live-restore' "$DOCKER_DAEMON_JSON"
+    _vpssec_refute grep -q 'no-new-privileges' "$DOCKER_DAEMON_JSON"
 }
 
 @test "docker: a malformed existing daemon.json is refused and leaves no trace" {
@@ -89,7 +89,7 @@ _setup_docker() {
     mkdir -p "$(dirname "$DOCKER_DAEMON_JSON")"
     printf '%s' 'not json at all' > "$DOCKER_DAEMON_JSON"
 
-    run _docker_fix_enable_daemon_setting "live-restore" "true"
+    run _docker_fix_enable_daemon_setting no-new-privileges true
 
     [ "$status" -eq 1 ]
     # Assert WHICH refusal, not merely that it failed. Skipping the validity check
@@ -185,11 +185,13 @@ exit 0
 SH
     _vpssec_stub_script nginx <<SH
 case "\$*" in
-    *-T*) echo 'http { }'; cat "$NGINX_SITES_ENABLED"/*.conf 2>/dev/null; exit 0 ;;
+    *-T*) echo 'http { server { listen 80; server_name a.example; } }'
+          cat "$NGINX_SITES_ENABLED"/*.conf 2>/dev/null; exit 0 ;;
 esac
 exit 0
 SH
     _nginx_catchall_live() { return 0; }
+    _nginx_unloaded_listens() { :; }
     snap=$(_vpssec_tree_snapshot "$etc")
 
     run _nginx_fix_add_catchall
@@ -366,7 +368,6 @@ SH
 # some suite that asserts the created-file contract — this file for the four
 # above, the per-module suites for the rest.
 _CREATES_FILES=(
-    docker.enable_live_restore          # daemon.json
     docker.enable_no_new_privileges     # daemon.json
     fail2ban.configure_ssh_jail         # jail.d/99-vpssec-sshd.local
     fail2ban.enable_ssh_jail            # delegates to configure_ssh_jail

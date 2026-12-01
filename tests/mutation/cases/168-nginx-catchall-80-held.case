@@ -1,0 +1,72 @@
+# Plant: 163's mirror. The stock default site swapped for an HTTPS-only site (its own
+# self-signed certificate), and another daemon holding :80 (perl here): nginx serves
+# nothing on :80.
+# Expect: nginx.no_catchall → nginx.add_catchall writes the :443 server only →
+# nginx.catchall_exists; postfix checks nginx still RESTARTS. A :80 listener written there
+# passes nginx -t and the reload signal, fails to bind, and left on disk keeps nginx from
+# starting at all. Rollback deletes the catchall and its certificate (rc 0).
+TEST_DESC="80 held by another daemon: the catchall covers :443 only and nginx still restarts"
+EXPECT_ID="nginx.no_catchall"
+EXPECT_STATUS="failed"
+EXPECT_SEVERITY="low"
+MODULE="nginx"
+FIX_ID="nginx.add_catchall"
+EXPECT_FIXED_ID="nginx.catchall_exists"
+EXPECT_FIXED_STATUS="passed"
+EXPECT_ROLLBACK_ID="nginx.no_catchall"
+EXPECT_ROLLBACK_STATUS="failed"
+EXPECT_ROLLBACK_RC=0
+
+_DEFAULT="/etc/nginx/sites-enabled/default"
+_SAVED="/tmp/vpssec-mutation-default-site-168"
+_SITE="/etc/nginx/sites-enabled/vpssec-mutation-site"
+_SITE_CERT="/etc/nginx/vpssec-mutation-site"
+_CATCHALL="/etc/nginx/sites-enabled/99-catchall.conf"
+_SSL="/etc/nginx/ssl"
+_HOLDER_PID="/tmp/vpssec-mutation-80-holder.pid"
+
+precheck() {
+    command -v nginx >/dev/null 2>&1 && systemctl is-active --quiet nginx 2>/dev/null \
+        && command -v perl >/dev/null 2>&1 && command -v openssl >/dev/null 2>&1 \
+        && [[ -e "$_DEFAULT" ]] && [[ ! -e "$_CATCHALL" && ! -L "$_CATCHALL" && ! -e "$_SITE" ]] \
+        && [[ ! -e "$_SSL/vpssec-catchall.crt" ]]
+}
+
+mutate() {
+    openssl req -x509 -nodes -days 1 -newkey rsa:2048 -subj /CN=site.example \
+        -keyout "$_SITE_CERT.key" -out "$_SITE_CERT.crt" >/dev/null 2>&1 || return 1
+    mv "$_DEFAULT" "$_SAVED" || return 1
+    echo "server { listen 443 ssl; listen [::]:443 ssl; server_name site.example;
+        ssl_certificate $_SITE_CERT.crt; ssl_certificate_key $_SITE_CERT.key; return 200 site; }" \
+        > "$_SITE" || return 1
+    nginx -t >/dev/null 2>&1 && systemctl reload nginx >/dev/null 2>&1 || return 1
+    # :80 is free once the reloaded nginx has let go of it. The socket is kept in $s:
+    # an unassigned one is freed, and the port with it, at the end of its statement.
+    perl -MIO::Socket::INET -e '
+        my $s;
+        for (1 .. 50) { $s = IO::Socket::INET->new(LocalAddr => "0.0.0.0", LocalPort => 80,
+                        Listen => 5, ReuseAddr => 1) and last; select(undef, undef, undef, 0.1) }
+        sleep 1 while 1;' </dev/null >/dev/null 2>&1 &
+    echo "$!" > "$_HOLDER_PID"
+    sleep 1
+    kill -0 "$(cat "$_HOLDER_PID")" 2>/dev/null && ss -tlnH 'sport = :80' | grep -q .
+}
+
+postfix() {
+    ! grep -qE 'listen (\[::\]:)?80 ' "$_CATCHALL" && systemctl restart nginx >/dev/null 2>&1 \
+        && systemctl is-active --quiet nginx
+}
+
+postrollback() {
+    nginx -t >/dev/null 2>&1
+}
+
+restore() {
+    [[ -f "$_HOLDER_PID" ]] && kill "$(cat "$_HOLDER_PID")" 2>/dev/null
+    rm -f "$_HOLDER_PID" "$_CATCHALL" "$_SITE" "$_SITE_CERT.crt" "$_SITE_CERT.key" \
+        "$_SSL/vpssec-catchall.crt" "$_SSL/vpssec-catchall.key"
+    rmdir "$_SSL" 2>/dev/null
+    [[ -e "$_SAVED" || -L "$_SAVED" ]] && mv "$_SAVED" "$_DEFAULT"
+    systemctl reload nginx >/dev/null 2>&1
+    return 0
+}

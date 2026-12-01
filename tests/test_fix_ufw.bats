@@ -18,15 +18,18 @@ setup() {
     unset SSH_CONNECTION SSH_CLIENT
     _vpssec_stub who
 
-    ufw_state="$BATS_TEST_TMPDIR/ufw-state"
-    ufw_policy="$BATS_TEST_TMPDIR/ufw-policy"
+    export ufw_state="$BATS_TEST_TMPDIR/ufw-state"
+    export ufw_policy="$BATS_TEST_TMPDIR/ufw-policy"
     # ufw's own rule store, which is what the coverage predicate reads.
-    UFW_USER_RULES="$BATS_TEST_TMPDIR/user.rules"
-    UFW_USER6_RULES="$BATS_TEST_TMPDIR/user6.rules"
+    export UFW_USER_RULES="$BATS_TEST_TMPDIR/user.rules"
+    export UFW_USER6_RULES="$BATS_TEST_TMPDIR/user6.rules"
     # What `ufw show added` prints: real ufw 0.36.2's answer for no rules, unless a
     # test seeds the store and this together from one recording.
-    ufw_shown="$BATS_TEST_TMPDIR/ufw-shown"
+    export ufw_shown="$BATS_TEST_TMPDIR/ufw-shown"
     cp "$(_vpssec_repo_root)/tests/fixtures/ufw-show-added-none-debian12.txt" "$ufw_shown"
+    # No IPV6 line, so ufw manages IPv4 alone, unless a test writes one. No
+    # listener either unless a test sets them: the CI runner has both.
+    export DISTRO_UFW_DEFAULTS="$BATS_TEST_TMPDIR/default-ufw"
 
     # get_ssh_ports asks systemd before sshd: with no stub the host's own
     # ssh.socket answers, and the CI runner's is active on 22.
@@ -36,16 +39,19 @@ setup() {
 
     # ufw.enable holds harden_network's keys in ufw's sysctl file through
     # kernel.sh, which the engine loads; test_fix_kernel.bats covers that helper.
-    declare -gA VPSSEC_MODULE_LOADED=([kernel]=1 [networking]=1)
+    declare -gA VPSSEC_MODULE_LOADED=([kernel]=1 [networking]=1 [ssh]=1)
     _kernel_ufw_align_persisted() { echo "ufw-sysctl-align" >> "$VPSSEC_STUB_LOG"; }
 
-    # ufw.enable names the public listeners it will cut off, through networking.sh.
-    # No listener and no defaults file unless a test sets them: the CI runner has both.
+    # ufw.enable names the public listeners it will cut off, through networking.sh,
+    # and matches the session's address against rule sources through ssh.sh.
     # shellcheck source=/dev/null
     source "$(_vpssec_repo_root)/modules/networking.sh"
+    # shellcheck source=/dev/null
+    source "$(_vpssec_repo_root)/modules/ssh.sh"
     _vpssec_stub ss
-    DISTRO_UFW_DEFAULTS="$BATS_TEST_TMPDIR/default-ufw"
 }
+
+_ipv6_managed() { printf 'IPV6=yes\n' > "$DISTRO_UFW_DEFAULTS"; }
 
 # ---- stubs ----------------------------------------------------------
 
@@ -84,53 +90,89 @@ exit 0
 SH
 }
 
-# Seed ufw's rule store with one tuple, in the format ufw writes.
+# Seed ufw's IPv4 rule store (_tuple) or IPv6 one (_tuple6) with one tuple, in
+# the format ufw writes.
 _tuple() {
     printf '### tuple ### %s\n' "$*" >> "$UFW_USER_RULES"
 }
+_tuple6() {
+    printf '### tuple ### %s\n' "$*" >> "$UFW_USER6_RULES"
+}
 
-# A ufw that remembers: `allow`/`limit` append the tuple ufw would write,
-# `delete` removes it, `default` records the policy. $1: a port whose `allow`
-# fails; $2: a subcommand refused outright.
+# A ufw storing the rules vpssec writes as ufw 0.36.2 does: a tuple per family, rewritten in
+# place by one differing only in action, log or comment, deleted whatever its comment; `default`
+# records the policy. $1: a port whose `allow` fails; $2: a subcommand refused outright.
 _ufw_working() {
-    local failing_port="${1:-}" refused="${2:-}"
+    export UFW_STUB_FAIL_PORT="${1:-}" UFW_STUB_REFUSED="${2:-}"
     : > "$UFW_USER_RULES"
+    : > "$UFW_USER6_RULES"
     printf 'inactive\n' > "$ufw_state"
     printf 'allow\n' > "$ufw_policy"
-    _vpssec_stub_script ufw <<SH
-rules="$UFW_USER_RULES"
-state="$ufw_state"
-policy="$ufw_policy"
-shown="$ufw_shown"
-fail_port="$failing_port"
-[[ -n "$refused" && "\$1" == "$refused" ]] && exit 1
-case "\$1" in
-    allow|limit)
-        act="\$1"; shift
-        if [[ "\$1" == from ]]; then
-            echo "### tuple ### \$act any any 0.0.0.0/0 any \$2 in" >> "\$rules"
+    _vpssec_stub_script ufw <<'SH'
+[[ -n "$UFW_STUB_REFUSED" && "$1" == "$UFW_STUB_REFUSED" ]] && exit 1
+store() { if [[ "$1" == v6 ]]; then echo "$UFW_USER6_RULES"; else echo "$UFW_USER_RULES"; fi; }
+fam() { if [[ "$1" == *:* ]]; then echo v6; else echo v4; fi; }
+any() { if [[ "$1" == v6 ]]; then echo ::/0; else echo 0.0.0.0/0; fi; }
+# "<family> <tuple without its action>" per family the rule in "$@" covers.
+tuples() {
+    local f
+    if [[ "$1" == from ]]; then
+        f=$(fam "$2")
+        if [[ "${3:-}" == to ]]; then
+            echo "$f tcp $6 $(any "$f") any $2 in"
         else
-            [[ -n "\$fail_port" && "\$1" == "\$fail_port"* ]] && exit 1
-            echo "### tuple ### \$act tcp \${1%/*} 0.0.0.0/0 any 0.0.0.0/0 in" >> "\$rules"
+            echo "$f any any $(any "$f") any $2 in"
         fi
+    else
+        echo "v4 tcp ${1%/*} 0.0.0.0/0 any 0.0.0.0/0 in"
+        grep -qx 'IPV6=yes' "$DISTRO_UFW_DEFAULTS" 2>/dev/null && echo "v6 tcp ${1%/*} ::/0 any ::/0 in"
+    fi
+}
+# Rewrite store $1 keeping every line but the first tuple with identity $2 (and
+# action $3 if given), which becomes $4, appended when there was none and $4 is set.
+put() {
+    ID="$2" ACT="$3" NEW="$4" awk '
+        function ident(s) { sub(/^### tuple ### [^ ]+ /, "", s); sub(/ comment=[^ ]*$/, "", s); return s }
+        !done && /^### tuple ### / && ident($0) == ENVIRON["ID"] && (ENVIRON["ACT"] == "" || $4 == ENVIRON["ACT"]) {
+            done = 1
+            if (ENVIRON["NEW"] != "") print ENVIRON["NEW"]
+            next
+        }
+        { print }
+        END { if (!done && ENVIRON["NEW"] != "") print ENVIRON["NEW"] }
+    ' "$1" > "$1.new" && cat "$1.new" > "$1" && rm -f "$1.new"
+}
+case "$1" in
+    allow|limit|deny|reject)
+        act="$1"; shift
+        [[ "$1" == log || "$1" == log-all ]] && { act+="_$1"; shift; }
+        rule=()
+        while (( $# )) && [[ "$1" != comment ]]; do rule+=("$1"); shift; done
+        note=""
+        [[ "${1:-}" == comment ]] && note=" comment=$(printf '%s' "$2" | od -An -tx1 | tr -d ' \n')"
+        case " ${rule[*]} " in
+            *" $UFW_STUB_FAIL_PORT/tcp "*|*" port $UFW_STUB_FAIL_PORT "*) [[ -n "$UFW_STUB_FAIL_PORT" ]] && exit 1 ;;
+        esac
+        while read -r f id; do
+            put "$(store "$f")" "$id" "" "### tuple ### $act $id$note"
+        done < <(tuples "${rule[@]}")
         ;;
     delete)
-        if [[ "\$3" == from ]]; then
-            sed -i "/ any \$4 in\\\$/d" "\$rules"
-        else
-            sed -i "/^### tuple ### \$2 tcp \${3%/*} 0.0.0.0\\/0 any 0.0.0.0\\/0 in\\\$/d" "\$rules"
-        fi
+        act="$2"; shift 2
+        while read -r f id; do
+            put "$(store "$f")" "$id" "$act" ""
+        done < <(tuples "$@")
         ;;
-    enable)  printf 'active\n' > "\$state" ;;
+    enable)  printf 'active\n' > "$ufw_state" ;;
     status)
-        printf 'Status: %s\n' "\$(cat "\$state")"
+        printf 'Status: %s\n' "$(cat "$ufw_state")"
         # Real ufw prints nothing more while inactive, verbose or not.
-        if [[ "\${2:-}" == verbose && "\$(cat "\$state")" == active ]]; then
-            printf 'Logging: on (low)\nDefault: %s (incoming), allow (outgoing), disabled (routed)\n' "\$(cat "\$policy")"
+        if [[ "${2:-}" == verbose && "$(cat "$ufw_state")" == active ]]; then
+            printf 'Logging: on (low)\nDefault: %s (incoming), allow (outgoing), disabled (routed)\n' "$(cat "$ufw_policy")"
         fi
         ;;
-    show)    cat "\$shown" ;;
-    default) [[ "\$3" == incoming ]] && printf '%s\n' "\$2" > "\$policy" ;;
+    show)    cat "$ufw_shown" ;;
+    default) [[ "$3" == incoming ]] && printf '%s\n' "$2" > "$ufw_policy" ;;
 esac
 exit 0
 SH
@@ -356,6 +398,19 @@ _call_at() {
     [ ! -s "$UFW_USER_RULES" ]
 }
 
+@test "enable: a ufw that will not come up takes back the rules the fix added" {
+    # The rescue rule (this address, every port) would otherwise wait in the
+    # store for whoever enables ufw next.
+    _ufw_refuses enable
+    _operator_at 203.0.113.9
+    confirm_critical() { return 0; }
+
+    run _ufw_fix_enable
+    [ "$status" -eq 1 ]
+    _vpssec_stub_called ufw 'enable$'
+    [ ! -s "$UFW_USER_RULES" ]
+}
+
 @test "enable: ufw's sysctl file is aligned after the confirmation and before ufw enable" {
     # ufw installed after harden_network ran brings its own weaker values, and
     # enabling applies them: the plan's earlier fix is undone at once and at boot.
@@ -451,6 +506,175 @@ _call_at() {
 
     run _ufw_fix_enable
     [ "$status" -eq 1 ]
+}
+
+@test "enable: declining keeps the operator's own rule for this address" {
+    # ufw rewrites a rule differing only in its comment in place, so the undo of
+    # the rescue rule deleted the operator's allowlist entry, with no backup.
+    _operator_at 203.0.113.9
+    _tuple allow any any 0.0.0.0/0 any 203.0.113.9 in comment=6d79206f6666696365
+    confirm_critical() { return 1; }
+
+    run _ufw_fix_enable
+    [ "$status" -eq 1 ]
+    grep -qx '### tuple ### allow any any 0.0.0.0/0 any 203.0.113.9 in comment=6d79206f6666696365' \
+        "$UFW_USER_RULES"
+}
+
+@test "enable: an address already let in everywhere gets no rescue rule to remove later" {
+    _operator_at 203.0.113.9
+    _tuple allow any any 0.0.0.0/0 any 203.0.113.0/24 in
+    i18n_load en_US
+    VPSSEC_QUIET_SCAN=0
+    confirm_critical() { return 0; }
+
+    run _ufw_fix_enable
+    [ "$status" -eq 0 ]
+    _vpssec_refute _vpssec_stub_called ufw 'allow from 203\.0\.113\.9'
+    [[ "$output" == *"203.0.113.9 is already let in on every port"* ]]
+    [[ "$output" != *"Kept the rescue rule"* ]]
+    _vpssec_refute grep -q 'delete allow from' "$VPSSEC_LOGS/vpssec.log"
+}
+
+@test "enable: declining keeps a logged SSH rule rather than rewriting it" {
+    # `ufw allow log 22/tcp` is stored as allow_log: once read as no rule, the fix's
+    # plain allow rewrote it and the declined fix's undo deleted it.
+    _tuple allow_log tcp 22 0.0.0.0/0 any 0.0.0.0/0 in
+    confirm_critical() { return 1; }
+
+    run _ufw_fix_enable
+    [ "$status" -eq 1 ]
+    grep -qx '### tuple ### allow_log tcp 22 0.0.0.0/0 any 0.0.0.0/0 in' "$UFW_USER_RULES"
+}
+
+@test "enable: an SSH rule ufw holds for IPv6 only gets its IPv4 half before the firewall comes up" {
+    # Real ufw 0.36.2 after `ufw allow 22/tcp` and `ufw delete 1`, which takes the
+    # IPv4 rule alone: enabling then dropped every new IPv4 login.
+    local fx
+    fx="$(_vpssec_repo_root)/tests/fixtures"
+    _ipv6_managed
+    cp "$fx/ufw-user-rules-ssh-v6only-debian12.txt" "$UFW_USER_RULES"
+    cp "$fx/ufw-user6-rules-ssh-v6only-debian12.txt" "$UFW_USER6_RULES"
+    confirm_critical() { return 0; }
+
+    run _ufw_fix_enable
+    [ "$status" -eq 0 ]
+    local rule_at enable_at
+    rule_at=$(_call_at '^ufw allow from 0\.0\.0\.0/0 to any port 22 proto tcp')
+    enable_at=$(_call_at '^ufw enable')
+    [ -n "$rule_at" ]
+    [ -n "$enable_at" ]
+    [ "$rule_at" -lt "$enable_at" ]
+    grep -q '^### tuple ### allow tcp 22 0.0.0.0/0 any 0.0.0.0/0 in' "$UFW_USER_RULES"
+    [ "$(grep -c '^### tuple ###' "$UFW_USER6_RULES")" -eq 1 ]
+    grep -q 'Undo for ufw.enable: ufw disable && ufw delete allow from 0.0.0.0/0 to any port 22 proto tcp$' \
+        "$VPSSEC_LOGS/vpssec.log"
+}
+
+@test "enable: an SSH rule held for IPv4 only gets its IPv6 half, and a decline takes that half back" {
+    _ipv6_managed
+    _tuple allow tcp 22 0.0.0.0/0 any 0.0.0.0/0 in
+    confirm_critical() { return 1; }
+
+    run _ufw_fix_enable
+    [ "$status" -eq 1 ]
+    _vpssec_stub_called ufw 'allow from ::/0 to any port 22 proto tcp'
+    grep -qx '### tuple ### allow tcp 22 0.0.0.0/0 any 0.0.0.0/0 in' "$UFW_USER_RULES"
+    [ ! -s "$UFW_USER6_RULES" ]
+}
+
+@test "enable: IPV6=no leaves the IPv6 store out of every answer" {
+    # ufw then loads no IPv6 rules: a stale IPv6 SSH tuple opens nothing, and an
+    # IPv6 listener is not filtered, so nothing is cut off there.
+    i18n_load en_US
+    printf 'IPV6=no\n' > "$DISTRO_UFW_DEFAULTS"
+    _tuple6 allow tcp 22 ::/0 any ::/0 in
+    _ss_says 'tcp   LISTEN 0      4096            [::]:8443          [::]:*    users:(("xray",pid=812,fd=7))'
+    confirm_critical() { echo "CONFIRM-PROMPT" >&2; return 1; }
+
+    run _ufw_fix_enable
+    _vpssec_stub_called ufw 'allow 22/tcp'
+    [[ "$output" == *"CONFIRM-PROMPT"* && "$output" != *8443* ]]
+}
+
+@test "enable: a service let in over IPv4 alone is named for its IPv6 side" {
+    i18n_load en_US
+    _ipv6_managed
+    _tuple allow tcp 80 0.0.0.0/0 any 0.0.0.0/0 in
+    _ss_says 'tcp   LISTEN 0      511                *:80               *:*    users:(("nginx",pid=640,fd=6))'
+    confirm_critical() { echo "CONFIRM-PROMPT" >&2; return 1; }
+
+    run _ufw_fix_enable
+    [[ "$output" == *"unreachable from outside"*"tcp/80@:: (nginx)"*"CONFIRM-PROMPT"* ]]
+}
+
+@test "enable: a rule for one source on every port does not hide what everyone else loses" {
+    # One `ufw allow from <ip>` emptied the list, and xray was cut off unannounced.
+    i18n_load en_US
+    _tuple allow any any 0.0.0.0/0 any 198.51.100.9 in
+    _ss_says 'tcp   LISTEN 0      4096         0.0.0.0:443        0.0.0.0:*    users:(("xray",pid=812,fd=7))'
+    confirm_critical() { echo "CONFIRM-PROMPT" >&2; return 1; }
+
+    run _ufw_fix_enable
+    [[ "$output" == *"unreachable from outside"*"tcp/443 (xray)"*"from 198.51.100.9"*"CONFIRM-PROMPT"* ]]
+}
+
+@test "enable: what an interface rule still lets in is said under the service" {
+    i18n_load en_US
+    _tuple allow any any 0.0.0.0/0 any 0.0.0.0/0 in_tailscale0
+    _tuple allow tcp 8443 0.0.0.0/0 any 10.0.0.0/8 in
+    _ss_says 'tcp   LISTEN 0      4096         0.0.0.0:8443       0.0.0.0:*    users:(("xray",pid=812,fd=7))'
+    confirm_critical() { echo "CONFIRM-PROMPT" >&2; return 1; }
+
+    run _ufw_fix_enable
+    [[ "$output" == *"tcp/8443 (xray)"*"in on tailscale0; from 10.0.0.0/8"*"CONFIRM-PROMPT"* ]]
+}
+
+@test "enable: SSH confined to the address this session comes from stays confined" {
+    _operator_at 203.0.113.9
+    _tuple allow tcp 22 0.0.0.0/0 any 203.0.113.0/24 in
+    confirm_critical() { return 0; }
+
+    run _ufw_fix_enable
+    [ "$status" -eq 0 ]
+    _vpssec_refute _vpssec_stub_called ufw 'allow 22/tcp'
+    _vpssec_refute grep -q 'tcp 22 0.0.0.0/0 any 0.0.0.0/0 in' "$UFW_USER_RULES"
+}
+
+@test "enable: an IPv6 session let in by its prefix adds SSH for neither family" {
+    _ipv6_managed
+    _operator_at 2001:db8:5::9
+    _tuple6 allow tcp 22 ::/0 any 2001:db8::/32 in
+    confirm_critical() { return 0; }
+
+    run _ufw_fix_enable
+    [ "$status" -eq 0 ]
+    _vpssec_refute _vpssec_stub_called ufw 'port 22'
+    _vpssec_refute _vpssec_stub_called ufw 'allow 22/tcp'
+}
+
+@test "enable: an SSH rule opened to everyone is named before the confirmation" {
+    # No source address to judge the confined rule by: SSH is opened as before,
+    # and the operator is told so before answering.
+    i18n_load en_US
+    _tuple allow tcp 22 0.0.0.0/0 any 203.0.113.0/24 in
+    confirm_critical() { echo "CONFIRM-PROMPT" >&2; return 1; }
+
+    run _ufw_fix_enable
+    _vpssec_stub_called ufw 'allow 22/tcp'
+    [[ "$output" == *"SSH port 22 will be open to everyone"*"CONFIRM-PROMPT"* ]]
+}
+
+@test "enable: a session a DENY rule reaches first is not taken as let in" {
+    # ufw stops at the first rule that matches: the deny wins over the allow below it.
+    _operator_at 203.0.113.9
+    _tuple deny tcp 22 0.0.0.0/0 any 203.0.113.9 in
+    _tuple allow tcp 22 0.0.0.0/0 any 203.0.113.0/24 in
+    confirm_critical() { return 0; }
+
+    run _ufw_fix_enable
+    [ "$status" -eq 0 ]
+    _vpssec_stub_called ufw 'allow 22/tcp'
 }
 
 # ==============================================================================
@@ -559,14 +783,68 @@ _call_at() {
 
 @test "default deny: a rule confined to an interface still gets a rule open to anywhere" {
     confirm_critical() { return 0; }
-    # The operator may be connected over the public address right now; the
-    # interface rule does not cover that path, and the deny would.
+    # The source address alone does not tell which interface the session came in
+    # on: the operator may be on the public address right now, and the deny would cut it.
+    _operator_at 100.64.0.7
     _tuple allow any any 0.0.0.0/0 any 0.0.0.0/0 in_tailscale0
 
     _ufw_active
     run _ufw_fix_default_deny
     [ "$status" -eq 0 ]
     _vpssec_stub_called ufw 'allow 22/tcp'
+}
+
+@test "default deny: SSH confined to the address this session comes from stays confined" {
+    _operator_at 203.0.113.9
+    _tuple allow tcp 22 0.0.0.0/0 any 203.0.113.0/24 in
+    confirm_critical() { return 0; }
+
+    _ufw_active
+    run _ufw_fix_default_deny
+    [ "$status" -eq 0 ]
+    _vpssec_refute _vpssec_stub_called ufw 'allow 22/tcp'
+    _vpssec_stub_called ufw 'default deny incoming'
+}
+
+@test "default deny: an SSH rule opened to everyone is named before its confirmation" {
+    i18n_load en_US
+    _operator_at 198.51.100.20
+    _tuple allow tcp 22 0.0.0.0/0 any 203.0.113.0/24 in
+    confirm_critical() { echo "CONFIRM-PROMPT" >&2; return 1; }
+
+    _ufw_active
+    run _ufw_fix_default_deny
+    [[ "$output" == *"SSH port 22 will be open to everyone"*"CONFIRM-PROMPT"* ]]
+}
+
+@test "default deny: an SSH rule ufw holds for IPv6 only gets its IPv4 half before the flip" {
+    local fx
+    fx="$(_vpssec_repo_root)/tests/fixtures"
+    _ipv6_managed
+    cp "$fx/ufw-user-rules-ssh-v6only-debian12.txt" "$UFW_USER_RULES"
+    cp "$fx/ufw-user6-rules-ssh-v6only-debian12.txt" "$UFW_USER6_RULES"
+    confirm_critical() { return 0; }
+
+    _ufw_active
+    run _ufw_fix_default_deny
+    [ "$status" -eq 0 ]
+    local rule_at deny_at
+    rule_at=$(_call_at '^ufw allow from 0\.0\.0\.0/0 to any port 22 proto tcp')
+    deny_at=$(_call_at '^ufw default deny incoming')
+    [ -n "$rule_at" ]
+    [ -n "$deny_at" ]
+    [ "$rule_at" -lt "$deny_at" ]
+}
+
+@test "default deny: a rule for one source on every port does not hide what everyone else loses" {
+    i18n_load en_US
+    _tuple allow any any 0.0.0.0/0 any 198.51.100.9 in
+    _ss_says 'tcp   LISTEN 0      4096         0.0.0.0:443        0.0.0.0:*    users:(("xray",pid=812,fd=7))'
+    confirm_critical() { echo "CONFIRM-PROMPT" >&2; return 1; }
+
+    _ufw_active
+    run _ufw_fix_default_deny
+    [[ "$output" == *"tcp/443 (xray)"*"from 198.51.100.9"*"CONFIRM-PROMPT"* ]]
 }
 
 @test "default deny: the command that restores the old policy is printed and logged" {

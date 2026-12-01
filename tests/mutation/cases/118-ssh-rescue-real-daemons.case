@@ -3,10 +3,11 @@
 # Expect: ssh.password_auth_enabled → ssh.disable_password_auth → ssh.password_auth_disabled,
 # through the real rescue path: a second sshd on a free port, a ufw rule for it
 # from the source typed at its prompt (an IPv6 one, the form whose teardown once
-# parsed wrong), then the confirmation. postfix() asserts what that path must
-# leave behind — nothing: the rescue port differs from 2222 and no longer listens,
-# its ufw rule is gone, its temp config is deleted, and the production sshd is
-# still up on 2222 (the rescue is killed by pid; a port-based kill would take it).
+# parsed wrong), then the confirmation and the main-port login one. postfix()
+# asserts what that path must leave behind — nothing: the rescue port differs
+# from 2222 and no longer listens, its ufw rule is gone, its temp config is
+# deleted, and the production sshd is still up on 2222 (the rescue is killed by
+# pid; a port-based kill would take it).
 # It reads the guide transcript from the runner's $STAGE_LOG. Rollback deletes the
 # 00- drop-in, the plant rules again (rc 0).
 TEST_DESC="sshd on 2222 behind ufw: ssh.disable_password_auth converges through a real rescue sshd and ufw rule, and leaves neither behind"
@@ -16,6 +17,7 @@ EXPECT_SEVERITY="high"
 MODULE="ssh"
 FIX_ID="ssh.disable_password_auth"
 FIX_TTY_ANSWERS="2001:db8::10
+yes
 yes"
 EXPECT_FIXED_ID="ssh.password_auth_disabled"
 EXPECT_FIXED_STATUS="passed"

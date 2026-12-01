@@ -15,7 +15,6 @@ setup() {
     SSH_CONFIG="$etc/ssh/sshd_config"
     SSH_DROPIN_DIR="$etc/ssh/sshd_config.d"
     SSH_HARDENING_DROPIN="$SSH_DROPIN_DIR/00-vpssec-hardening.conf"
-    SSH_HARDENING_DROPIN_LEGACY="$SSH_DROPIN_DIR/99-vpssec-hardening.conf"
     mkdir -p "$SSH_DROPIN_DIR"
 
     export VPSSEC_TEST_SSHD_DIR="$BATS_TEST_TMPDIR"
@@ -234,47 +233,9 @@ _sshd_matched() { printf '%s\n' "$@" > "$BATS_TEST_TMPDIR/sshd-TC.out"; }
     [ "$status" -ne 0 ]
 }
 
-# ---- _ssh_migrate_legacy_dropin --------------------------------------
-
-@test "ssh migrate: the legacy 99- drop-in becomes the 00- one" {
-    printf 'X11Forwarding no\n' > "$SSH_HARDENING_DROPIN_LEGACY"
-
-    _ssh_migrate_legacy_dropin
-    [ ! -e "$SSH_HARDENING_DROPIN_LEGACY" ]
-    grep -q 'X11Forwarding no' "$SSH_HARDENING_DROPIN"
-}
-
-@test "ssh migrate: an existing 00- drop-in is never clobbered" {
-    printf 'X11Forwarding no\n'   > "$SSH_HARDENING_DROPIN_LEGACY"
-    printf 'MaxAuthTries 4\n'     > "$SSH_HARDENING_DROPIN"
-
-    _ssh_migrate_legacy_dropin
-    grep -q 'MaxAuthTries 4' "$SSH_HARDENING_DROPIN"
-    [ -e "$SSH_HARDENING_DROPIN_LEGACY" ]
-}
-
-@test "ssh migrate: nothing to migrate is a no-op" {
-    run _ssh_migrate_legacy_dropin
-    [ "$status" -eq 0 ]
-    [ ! -e "$SSH_HARDENING_DROPIN" ]
-}
-
-@test "ssh migrate: a rollback brings the 99- drop-in back and removes 00-" {
-    # shellcheck source=/dev/null
-    source "$(_vpssec_repo_root)/core/state.sh"
-    printf 'X11Forwarding no\n' > "$SSH_HARDENING_DROPIN_LEGACY"
-    _vpssec_begin_backup_session
-
-    _ssh_migrate_legacy_dropin
-    [ -e "$SSH_HARDENING_DROPIN" ]
-    backup_restore "$VPSSEC_TEST_BACKUP_SESSION_TS"
-    grep -qx 'X11Forwarding no' "$SSH_HARDENING_DROPIN_LEGACY"
-    [ ! -e "$SSH_HARDENING_DROPIN" ]
-}
-
 @test "ssh rollback: a write over a drop-in this session created restores what it replaced" {
-    # Two SSH fixes in one plan, or a fix after the migration: the session has
-    # no copy of the file, so the write keeps its own.
+    # Two SSH fixes in one plan: the session has no copy of the file, so the
+    # write keeps its own.
     _vpssec_begin_backup_session
     _ssh_write_hardening_config "MaxAuthTries 3"
     _ssh_write_hardening_config "MaxAuthTries 3
@@ -282,17 +243,6 @@ PasswordAuthentication no"
 
     _ssh_rollback_dropin
     grep -qx 'MaxAuthTries 3' "$SSH_HARDENING_DROPIN"
-    _vpssec_refute grep -q 'PasswordAuthentication no' "$SSH_HARDENING_DROPIN"
-}
-
-@test "ssh rollback: after the migration, a failed write returns to the migrated content" {
-    printf 'X11Forwarding no\n' > "$SSH_HARDENING_DROPIN_LEGACY"
-    _vpssec_begin_backup_session
-    _ssh_migrate_legacy_dropin
-    _ssh_write_hardening_config "PasswordAuthentication no"
-
-    _ssh_rollback_dropin
-    grep -qx 'X11Forwarding no' "$SSH_HARDENING_DROPIN"
     _vpssec_refute grep -q 'PasswordAuthentication no' "$SSH_HARDENING_DROPIN"
 }
 

@@ -14,7 +14,6 @@ setup() {
     SSH_CONFIG="$etc/ssh/sshd_config"
     SSH_DROPIN_DIR="$etc/ssh/sshd_config.d"
     SSH_HARDENING_DROPIN="$SSH_DROPIN_DIR/00-vpssec-hardening.conf"
-    SSH_HARDENING_DROPIN_LEGACY="$SSH_DROPIN_DIR/99-vpssec-hardening.conf"
     mkdir -p "$SSH_DROPIN_DIR"
     export TMPDIR="$BATS_TEST_TMPDIR"
 
@@ -132,34 +131,88 @@ _root_can_key_login() {
     [ ! -e "$BATS_TEST_TMPDIR/rescue-up" ]
 }
 
-@test "password-off gate: declining leaves a legacy 99- drop-in where it was" {
-    # Moved to 00- it outranks cloud-init, so the next sshd restart would
-    # apply its settings with no rescue port and no check.
+# ---- after the reload: the operator's word that the main port still works ----
+
+# Yes at the rescue check, $1 at the main-login check; says whether the rescue
+# was still up when the second question came.
+_answers_then() {
+    _SECOND_ANSWER="$1"
+    confirm_critical() {
+        if [[ ! -e "$BATS_TEST_TMPDIR/asked-once" ]]; then
+            touch "$BATS_TEST_TMPDIR/asked-once"
+            return 0
+        fi
+        [[ -e "$BATS_TEST_TMPDIR/rescue-up" ]] && echo "RESCUE-UP-AT-SECOND"
+        [[ "$_SECOND_ANSWER" == no ]] && _VPSSEC_DECLINED=1
+        [[ "$_SECOND_ANSWER" == yes ]]
+    }
+}
+
+@test "password-off: no word that the main port still works puts the old setting back" {
     _admins_are alice
     _users_with_keys alice
     _root_can_key_login no
-    _ssh_dropin_included() { return 0; }
-    printf 'X11Forwarding no\n' > "$SSH_HARDENING_DROPIN_LEGACY"
-    confirm_critical() { return 1; }
+    printf 'MaxAuthTries 3\n' > "$SSH_HARDENING_DROPIN"
+    _answers_then no
 
-    run ssh_fix ssh.disable_password_auth
+    local rc=0
+    _VPSSEC_DECLINED=0
+    _ssh_fix_disable_password_auth > "$BATS_TEST_TMPDIR/out" 2>&1 || rc=$?
+    [ "$rc" -eq 1 ]
+    grep -q RESCUE-UP-AT-SECOND "$BATS_TEST_TMPDIR/out"
+    [ ! -e "$BATS_TEST_TMPDIR/rescue-up" ]
+    grep -qx 'MaxAuthTries 3' "$SSH_HARDENING_DROPIN"
+    _vpssec_refute grep -q 'PasswordAuthentication no' "$SSH_HARDENING_DROPIN"
+    [ "$(grep -c 'reload' "$VPSSEC_STUB_LOG")" -ge 2 ]
+    # Reverted, not skipped: the engine reports it as a failed fix.
+    [ "$_VPSSEC_DECLINED" -eq 0 ]
+}
+
+@test "password-off: a yes once the main port works keeps the change" {
+    _admins_are alice
+    _users_with_keys alice
+    _root_can_key_login no
+    _answers_then yes
+
+    run _ssh_fix_disable_password_auth
+    [ "$status" -eq 0 ]
+    [[ "$output" == *RESCUE-UP-AT-SECOND* ]]
+    grep -q '^PasswordAuthentication no$' "$SSH_HARDENING_DROPIN"
+}
+
+@test "root-off: no answer at the main-login check puts the old setting back" {
+    _admins_are alice
+    _users_with_keys alice
+    _answers_then timeout
+
+    run _ssh_fix_disable_root_login
     [ "$status" -eq 1 ]
-    grep -qx 'X11Forwarding no' "$SSH_HARDENING_DROPIN_LEGACY"
+    [[ "$output" == *RESCUE-UP-AT-SECOND* ]]
     [ ! -e "$SSH_HARDENING_DROPIN" ]
 }
 
-@test "password-off gate: an applied fix carries the legacy drop-in into 00-" {
+@test "a session lost before the main login is confirmed puts the old setting back" {
+    # The HUP of a dropped session runs the rescue's traps: the change must not
+    # outlive the operator who could have said it works.
     _admins_are alice
     _users_with_keys alice
     _root_can_key_login no
-    _ssh_dropin_included() { return 0; }
-    printf 'X11Forwarding no\n' > "$SSH_HARDENING_DROPIN_LEGACY"
+    _ssh_open_rescue_port() { touch "$BATS_TEST_TMPDIR/rescue-up"; _ssh_rescue_arm_traps; }
+    confirm_critical() {
+        [[ -e "$BATS_TEST_TMPDIR/asked-once" ]] && kill -HUP "$BASHPID"
+        touch "$BATS_TEST_TMPDIR/asked-once"
+        return 0
+    }
 
-    run ssh_fix ssh.disable_password_auth
-    [ "$status" -eq 0 ]
-    [ ! -e "$SSH_HARDENING_DROPIN_LEGACY" ]
-    grep -qx 'X11Forwarding no' "$SSH_HARDENING_DROPIN"
-    grep -qx 'PasswordAuthentication no' "$SSH_HARDENING_DROPIN"
+    # Without bats' own traps: the rescue chains the EXIT trap it finds. The real
+    # close, which puts the caller's traps back before the signal's exit.
+    (
+        trap - EXIT ERR
+        eval "$(sed -n '/^_ssh_close_rescue_port()/,/^}/p' "$(_vpssec_repo_root)/modules/ssh.sh")"
+        _ssh_fix_disable_password_auth
+    ) > /dev/null 2>&1 || true
+    [ -e "$BATS_TEST_TMPDIR/asked-once" ]
+    [ ! -e "$SSH_HARDENING_DROPIN" ]
 }
 
 @test "password-off gate: refuses while public key authentication is off" {

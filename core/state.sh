@@ -170,14 +170,17 @@ state_save_progress() {
     local current_fix="$1"
     local total_fixes="$2"
     local completed_ids="$3"  # JSON array of completed fix IDs
+    local session="${4:-}"    # the plan's backup session, which a resume continues
 
     local progress_json
     progress_json=$(jq -n \
         --arg     current   "$current_fix" \
         --argjson total     "$total_fixes" \
         --argjson completed "$completed_ids" \
+        --arg     session   "$session" \
         --arg     ts        "$(date -Iseconds)" \
-        '{current_fix: $current, total_fixes: $total, completed: $completed, timestamp: $ts}') \
+        '{current_fix: $current, total_fixes: $total, completed: $completed,
+          session: $session, timestamp: $ts}') \
         || { log_error "state_save_progress: could not build progress JSON"; return 1; }
     write_file_atomic "$STATE_PROGRESS_FILE" "$progress_json" || return 1
     log_debug "Progress saved: $current_fix of $total_fixes"

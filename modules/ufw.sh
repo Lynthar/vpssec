@@ -42,42 +42,136 @@ _ufw_get_default_outgoing() {
 UFW_USER_RULES="/etc/ufw/user.rules"
 UFW_USER6_RULES="/etc/ufw/user6.rules"
 
-# The readable ones of the two rule stores, one per line.
+# The readable ones of the rule stores of families $@ (v4, v6; default both), one
+# per line.
 _ufw_rule_files() {
-    local f
-    for f in "$UFW_USER_RULES" "$UFW_USER6_RULES"; do
+    local fam f
+    (( $# )) || set -- v4 v6
+    for fam; do
+        f="$UFW_USER_RULES"
+        [[ "$fam" == v6 ]] && f="$UFW_USER6_RULES"
         [[ -r "$f" ]] && printf '%s\n' "$f"
     done
     return 0
 }
 
-# Is port $1 let in by an inbound ALLOW/LIMIT rule? Never OUT, routed or DENY:
-# outbound read as inbound is a lockout. $2 "any" (default) counts rules confined
-# to an interface or source; "open" only rules from anywhere. $3: tcp or udp.
-_ufw_admits_port() {
-    local port="$1" scope="${2:-any}" proto="${3:-tcp}"
-    local -a files=()
-    mapfile -t files < <(_ufw_rule_files)
-    (( ${#files[@]} > 0 )) || return 1
-    awk -v p="$port" -v scope="$scope" -v proto="$proto" '
-        function wild(a) { return a == "0.0.0.0/0" || a == "::/0" }
+# The families ufw filters, one per line: v4, and v6 only when its defaults say IPV6=yes
+# and the kernel has IPv6, as ufw itself decides. Otherwise ufw loads no IPv6 rule, filters
+# no IPv6 packet, and refuses to add an IPv6-only one.
+_ufw_families() {
+    local v
+    v=$(fw_ufw_default IPV6)
+    echo v4
+    [[ "${v,,}" == yes && -d /proc/sys/net/ipv6 ]] && echo v6
+    return 0
+}
+
+# Inbound rules of family $3 for protocol $2 (tcp, udp) on port $1, in the order ufw tries
+# them: "<admit|block>\t<src>\t<sport>\t<dst>\t<interface or ->"; $1 or $2 "any" asks for
+# rules covering every one. Never OUT or routed: outbound read as inbound is a lockout.
+_ufw_inbound_rules() {
+    local file
+    file=$(_ufw_rule_files "$3")
+    [[ -n "$file" ]] || return 0
+    P="$1" PROTO="$2" awk '
+        function covers(ports, p,    k, i, items, r) {
+            if (ports == "any") return 1
+            if (p == "any") return 0
+            k = split(ports, items, ",")
+            for (i = 1; i <= k; i++) {
+                if (split(items[i], r, ":") == 2) {
+                    if (p + 0 >= r[1] + 0 && p + 0 <= r[2] + 0) return 1
+                } else if (items[i] + 0 == p + 0) return 1
+            }
+            return 0
+        }
         $1 == "###" && $2 == "tuple" && $3 == "###" {
             n = NF
             if ($n ~ /^comment=/) n--
-            if ($4 != "allow" && $4 != "limit") next
             if ($n !~ /^in(_|$)/) next
-            if ($5 != proto && $5 != "any") next
-            if (scope == "open" && ($n != "in" || !wild($7) || !wild($9))) next
-            if ($6 == "any") { hit = 1; exit }
-            k = split($6, items, ",")
-            for (i = 1; i <= k; i++) {
-                if (split(items[i], r, ":") == 2) {
-                    if (p + 0 >= r[1] + 0 && p + 0 <= r[2] + 0) { hit = 1; exit }
-                } else if (items[i] + 0 == p + 0) { hit = 1; exit }
-            }
+            if ($4 ~ /^(allow|limit)(_log(-all)?)?$/) v = "admit"
+            else if ($4 ~ /^(deny|reject)(_log(-all)?)?$/) v = "block"
+            else next
+            if ($5 != ENVIRON["PROTO"] && $5 != "any") next
+            if (!covers($6, ENVIRON["P"])) next
+            printf "%s\t%s\t%s\t%s\t%s\n", v, $9, $8, $7, ($n == "in") ? "-" : substr($n, 4)
         }
-        END { exit !hit }
-    ' "${files[@]}"
+    ' "$file"
+}
+
+_ufw_wild() { [[ "$1" == 0.0.0.0/0 || "$1" == ::/0 ]]; }
+
+# Is port $1 let in by an inbound ALLOW/LIMIT rule of family $4 (default: any ufw
+# filters)? $2 "any" (default) counts rules confined to an interface, address or
+# source port, "open" only rules from anywhere; $3 is tcp or udp.
+_ufw_admits_port() {
+    local port="$1" scope="${2:-any}" proto="${3:-tcp}" fam v src sport dst iface
+    for fam in ${4:-$(_ufw_families)}; do
+        while IFS=$'\t' read -r v src sport dst iface; do
+            [[ "$v" == admit ]] || continue
+            [[ "$scope" == any ]] && return 0
+            [[ "$sport" == any && "$iface" == - ]] && _ufw_wild "$src" && _ufw_wild "$dst" && return 0
+        done < <(_ufw_inbound_rules "$port" "$proto" "$fam")
+    done
+    return 1
+}
+
+# Is address $1 inside rule source $2 (an address or address/prefix)? ssh.sh holds
+# the one implementation.
+_ufw_addr_in() {
+    if [[ "${VPSSEC_MODULE_LOADED[ssh]:-0}" != 1 ]]; then
+        module_load ssh || return 1
+    fi
+    _ssh_addr_in_cidr "$1" "$2"
+}
+
+# Does the first rule ufw would try for source $2 on TCP port $1 let it in? A rule the
+# address cannot settle (interface, destination, source port) is passed over if it admits
+# and ends the search if it blocks. No for an address of a family ufw does not filter.
+_ufw_admits_source() {
+    local port="$1" ip="$2" fam=v4 v src sport dst iface
+    [[ "$ip" == *:* ]] && fam=v6
+    [[ "$fam" == v4 || "$(_ufw_families)" == *v6* ]] || return 1
+    while IFS=$'\t' read -r v src sport dst iface; do
+        _ufw_addr_in "$ip" "$src" || continue
+        if [[ "$sport" == any && "$iface" == - ]] && _ufw_wild "$dst"; then
+            [[ "$v" == admit ]]
+            return
+        fi
+        [[ "$v" == block ]] && return 1
+    done < <(_ufw_inbound_rules "$port" tcp "$fam")
+    return 1
+}
+
+# Does an ALLOW/LIMIT rule let address $1 in on every port, protocol and interface? The
+# rescue rule is then left out: ufw would rewrite the operator's rule for that address in place.
+_ufw_admits_everywhere() {
+    local fam=v4 v src sport dst iface
+    [[ "$1" == *:* ]] && fam=v6
+    while IFS=$'\t' read -r v src sport dst iface; do
+        [[ "$v" == admit && "$sport" == any && "$iface" == - ]] && _ufw_wild "$dst" \
+            && _ufw_addr_in "$1" "$src" && return 0
+    done < <(_ufw_inbound_rules any any "$fam")
+    return 1
+}
+
+# The ALLOW/LIMIT rules of family $3 letting port $1 ($2: tcp, udp) in from only some
+# sources, interfaces or addresses, one per line in ufw's words: "in on wg0 from 10.0.0.0/8".
+_ufw_confined_rules() {
+    local v src sport dst iface from
+    local -a w=()
+    while IFS=$'\t' read -r v src sport dst iface; do
+        [[ "$v" == admit ]] || continue
+        w=()
+        from=""
+        [[ "$iface" == - ]] || w+=("in on $iface")
+        _ufw_wild "$src" || from="$src"
+        [[ "$sport" == any ]] || from="${from:-any} port $sport"
+        [[ -n "$from" ]] && w+=("from $from")
+        _ufw_wild "$dst" || w+=("to $dst")
+        (( ${#w[@]} == 0 )) || echo "${w[*]}"
+    done < <(_ufw_inbound_rules "$1" "$2" "$3")
+    return 0
 }
 
 # Pass condition of the SSH rule check, and FIX_VERIFY's: every port sshd
@@ -90,13 +184,24 @@ _ufw_ssh_allowed() {
     return 0
 }
 
-# Every SSH port no rule opens to anywhere, one per line: the ports enable and
-# set_default_deny must add before the policy turns to deny. A LIMIT rule
-# already covers its port, so it is kept rather than rewritten into ALLOW.
+# The SSH rules enable and set_default_deny add before incoming turns to deny: per sshd port
+# no rule opens to anywhere, "<port>", or "<port> <family>" when only that family lacks one.
+# Not a port session source $1 is let in on, nor one a LIMIT rule opens (kept, not rewritten).
 _ufw_ssh_ports_unopened() {
-    local port
+    local src="${1:-}" port fam
+    local -a fams=() lacking=()
+    mapfile -t fams < <(_ufw_families)
     while read -r port; do
-        _ufw_admits_port "$port" open || echo "$port"
+        [[ -n "$src" ]] && _ufw_admits_source "$port" "$src" && continue
+        lacking=()
+        for fam in "${fams[@]}"; do
+            _ufw_admits_port "$port" open tcp "$fam" || lacking+=("$fam")
+        done
+        if (( ${#lacking[@]} == ${#fams[@]} )); then
+            echo "$port"
+        elif (( ${#lacking[@]} > 0 )); then
+            echo "$port ${lacking[0]}"
+        fi
     done < <(get_ssh_ports)
 }
 
@@ -507,19 +612,27 @@ _ufw_fix_install() {
     fi
 }
 
-# Add `ufw allow <port>/tcp` for each port on stdin, appending the matching
-# delete command to the array named $1. Fails on the first rule ufw refuses.
+# Add an SSH rule open to anywhere per stdin line, "<port>" for every family ufw filters
+# or "<port> <v4|v6>" for one, appending its delete command to the array named $1. Fails
+# on the first rule ufw refuses.
 _ufw_allow_ssh_ports() {
     local -n _undo=$1
-    local p
-    while read -r p; do
+    local p fam rule
+    while read -r p fam; do
         [[ -n "$p" ]] || continue
-        if ! ufw allow "$p/tcp" comment "SSH (vpssec)" >/dev/null; then
+        case "$fam" in
+            v4) rule="from 0.0.0.0/0 to any port $p proto tcp" ;;
+            v6) rule="from ::/0 to any port $p proto tcp" ;;
+            *)  rule="$p/tcp" ;;
+        esac
+        # Word splitting is intended: $rule is a plain ufw argv.
+        # shellcheck disable=SC2086
+        if ! ufw allow $rule comment "SSH (vpssec)" >/dev/null; then
             print_error "$(i18n 'ufw.ssh_rule_failed')"
             return 1
         fi
-        print_ok "$(i18n 'ufw.rule_added' "rule=${p}/tcp ALLOW")"
-        _undo+=("ufw delete allow $p/tcp")
+        print_ok "$(i18n 'ufw.rule_added' "rule=${p}/tcp${fam:+ ($fam)} ALLOW")"
+        _undo+=("ufw delete allow $rule")
     done
 }
 
@@ -530,9 +643,9 @@ _ufw_input_policy_drops() {
     [[ "$(fw_ufw_default DEFAULT_INPUT_POLICY)" != ACCEPT ]]
 }
 
-# Public listeners no inbound rule admits, "<kind>\t<label>" per line; fails when sockets cannot
-# be listed. kind is cut, or ephemeral for UDP in the ephemeral range (likely outbound). Not the
-# DHCP client ports before.rules admits, nor docker-proxy (DNAT-forwarded past ufw's input chain).
+# Public listeners some family ufw filters does not open to anywhere, "<kind>\t<label>\t<the
+# confined rules still letting some in>" each; fails when sockets cannot be listed. kind: cut, or
+# ephemeral (UDP in the ephemeral range). Not DHCP clients (before.rules) nor docker-proxy (DNAT).
 _ufw_unadmitted_listeners() {
     if [[ "${VPSSEC_MODULE_LOADED[networking]:-0}" != 1 ]]; then
         module_load networking || return 1
@@ -541,15 +654,37 @@ _ufw_unadmitted_listeners() {
     listeners=$(_net_list_listeners) || return 1
     ephemeral=$(_net_ephemeral_range) || ephemeral=""
 
-    local proto port addr proc pid kind
-    while IFS=$'\t' read -r proto port addr proc pid; do
-        [[ "${proto%6}/$port" == udp/68 || "${proto%6}/$port" == udp/546 ]] && continue
-        [[ "$proc" == docker-proxy ]] && continue
-        _ufw_admits_port "$port" any "${proto%6}" && continue
+    # Each family's listeners on their own; ss prints a dual-stack socket's address as `*`.
+    local -A on=() cut=() reach=()
+    local -a keys=()
+    local fam proto port addr proc pid key kind
+    for fam in $(_ufw_families); do
+        while IFS=$'\t' read -r proto port addr proc pid; do
+            [[ "${proto%6}/$port" == udp/68 || "${proto%6}/$port" == udp/546 ]] && continue
+            [[ "$proc" == docker-proxy ]] && continue
+            key="$proto"$'\t'"$port"$'\t'"$addr"$'\t'"$proc"
+            [[ -n "${on[$key]:-}" ]] || keys+=("$key")
+            on[$key]+=" $fam"
+            _ufw_admits_port "$port" open "${proto%6}" "$fam" && continue
+            cut[$key]+=" $fam"
+            reach[$key]+="$(_ufw_confined_rules "$port" "${proto%6}" "$fam")"$'\n'
+        done < <(FAM="$fam" awk -F'\t' '$2 == ENVIRON["FAM"] || $3 == "*"' <<< "$listeners" \
+                     | _net_public_listeners)
+    done
+
+    for key in "${keys[@]}"; do
+        [[ -n "${cut[$key]:-}" ]] || continue
+        IFS=$'\t' read -r proto port addr proc <<< "$key"
+        # A wildcard listener cut off in one of its two families is named by that family's address.
+        if [[ "$addr" == "*" && "${cut[$key]}" != "${on[$key]}" ]]; then
+            addr=0.0.0.0
+            [[ "${cut[$key]}" == " v6" ]] && addr=::
+        fi
         kind="cut"
         _net_udp_in_ephemeral "$proto" "$port" "$ephemeral" && kind=ephemeral
-        printf '%s\t%s\n' "$kind" "$(_net_listener_label "$proto" "$port" "$addr" "$proc")"
-    done < <(_net_public_listeners <<< "$listeners")
+        printf '%s\t%s\t%s\n' "$kind" "$(_net_listener_label "$proto" "$port" "$addr" "$proc")" \
+            "$(awk 'NF && !seen[$0]++ { printf "%s%s", n++ ? "; " : "", $0 }' <<< "${reach[$key]}")"
+    done
 }
 
 # Named before the confirmation, never opened on the operator's behalf: which to
@@ -559,11 +694,13 @@ _ufw_say_cut_off() {
         tty_warn "$(i18n 'ufw.listeners_unknown')"
         return
     fi
-    local line cut="" ephemeral=""
-    while IFS= read -r line; do
-        case "$line" in
-            cut$'\t'*)       cut+="  ${line#*$'\t'}"$'\n' ;;
-            ephemeral$'\t'*) ephemeral+="  ${line#*$'\t'}"$'\n' ;;
+    local kind label rules entry cut="" ephemeral=""
+    while IFS=$'\t' read -r kind label rules; do
+        entry="  $label"$'\n'
+        [[ -n "$rules" ]] && entry+="    $(i18n 'ufw.listener_confined' "rules=$rules")"$'\n'
+        case "$kind" in
+            cut)       cut+="$entry" ;;
+            ephemeral) ephemeral+="$entry" ;;
         esac
     done <<< "$1"
     if [[ -n "$cut" ]]; then
@@ -576,14 +713,23 @@ _ufw_say_cut_off() {
     fi
 }
 
+# Said before the confirmation: the SSH rules in plan $1 (from _ufw_ssh_ports_unopened)
+# open SSH to everyone, which a confinement the operator chose would not survive.
+_ufw_say_ssh_opened() {
+    [[ -n "$1" ]] || return 0
+    tty_warn "$(i18n 'ufw.ssh_opened_to_all' "port=$(awk '{ print $1 }' <<< "$1" | paste -sd, -)")"
+}
+
 _ufw_fix_enable() {
     local current_ip=$(get_current_ssh_ip)
     local -a undo=()
+    local plan
 
-    # Every sshd port without a rule open to anywhere: enabling with
-    # default-deny and a missing rule locks the operator out. Any failure MUST
-    # abort before the firewall comes up.
-    if ! _ufw_allow_ssh_ports undo < <(_ufw_ssh_ports_unopened); then
+    # Every sshd port this session is not shown to be let in on, in each family no rule
+    # opens it to anywhere: enabling default-deny without it locks the operator out.
+    # Any failure MUST abort before the firewall comes up.
+    plan=$(_ufw_ssh_ports_unopened "$current_ip")
+    if ! _ufw_allow_ssh_ports undo <<< "$plan"; then
         _ufw_run_undo "${undo[@]}"
         return 1
     fi
@@ -594,21 +740,23 @@ _ufw_fix_enable() {
         cut_off=$(_ufw_unadmitted_listeners) || cut_rc=$?
     fi
 
-    # Second safety net behind the port rules above. Its failure does not
-    # abort, but claiming the rule exists when it does not would mislead.
-    if [[ -n "$current_ip" ]]; then
-        if ufw allow from "$current_ip" comment "Current session (vpssec rescue)" >/dev/null 2>&1; then
-            print_info "$(i18n 'ufw.current_ip_whitelisted' "ip=$current_ip")"
-            undo+=("ufw delete allow from $current_ip")
-        else
-            # Said on the terminal: it is part of what is being confirmed.
-            tty_warn "$(i18n 'ufw.rescue_rule_failed' "ip=$current_ip")"
-            current_ip=""
-        fi
-    else
-        # No source address (tmux, mosh, no utmp entry): no rescue rule, said
-        # before the question, since it is part of what is being confirmed.
+    # Second safety net behind the port rules above. Its failure does not abort, but
+    # claiming the rule exists when it does not would mislead. None over a rule already
+    # letting this address in everywhere: ufw would rewrite it, and a decline delete it.
+    if [[ -z "$current_ip" ]]; then
+        # No source address (tmux, mosh, no utmp entry): said before the question,
+        # since it is part of what is being confirmed.
         tty_warn "$(i18n 'ufw.operator_ip_unknown')"
+    elif _ufw_admits_everywhere "$current_ip"; then
+        print_info "$(i18n 'ufw.rescue_rule_exists' "ip=$current_ip")"
+        current_ip=""
+    elif ufw allow from "$current_ip" comment "Current session (vpssec rescue)" >/dev/null 2>&1; then
+        print_info "$(i18n 'ufw.current_ip_whitelisted' "ip=$current_ip")"
+        undo+=("ufw delete allow from $current_ip")
+    else
+        # Said on the terminal: it is part of what is being confirmed.
+        tty_warn "$(i18n 'ufw.rescue_rule_failed' "ip=$current_ip")"
+        current_ip=""
     fi
 
     # The rules about to be enforced are what the confirmation is about.
@@ -616,6 +764,7 @@ _ufw_fix_enable() {
     tty_warn "$(i18n 'ufw.current_rules')"
     LC_ALL=C ufw show added 2>/dev/null | head -20 | tty_out
 
+    _ufw_say_ssh_opened "$plan"
     _ufw_say_cut_off "$cut_off" "$cut_rc"
 
     if ! confirm_critical "$(i18n 'ufw.confirm_ufw_enable')"; then
@@ -645,6 +794,13 @@ _ufw_fix_enable() {
         return 0
     else
         print_error "$(i18n 'ufw.ufw_enable_failed')"
+        # Not up: the rules added for it go, as on a "no". Up after all, they stay:
+        # removing them under a live default-deny is the lockout.
+        if _ufw_enabled; then
+            record_undo ufw.enable "$(undo_join "ufw disable" "${undo[@]}")"
+        else
+            _ufw_run_undo "${undo[@]}"
+        fi
         return 1
     fi
 }
@@ -661,14 +817,15 @@ _ufw_run_undo() {
 }
 
 _ufw_fix_default_deny() {
-    local old_in old_out
+    local old_in old_out plan
     old_in=$(_ufw_get_default_incoming)
     old_out=$(_ufw_get_default_outgoing)
     local -a undo=()
 
-    # Every sshd port must be open to anywhere before flipping to deny-all, or
-    # the policy cuts the next login. Abort on any failure BEFORE the flip.
-    if ! _ufw_allow_ssh_ports undo < <(_ufw_ssh_ports_unopened); then
+    # As for ufw.enable, the SSH rules go in before the flip to deny-all, or the
+    # policy cuts the next login. Abort on any failure BEFORE the flip.
+    plan=$(_ufw_ssh_ports_unopened "$(get_current_ssh_ip)")
+    if ! _ufw_allow_ssh_ports undo <<< "$plan"; then
         _ufw_run_undo "${undo[@]}"
         return 1
     fi
@@ -676,6 +833,7 @@ _ufw_fix_default_deny() {
     # What the flip cuts off is what the confirmation is about, as for ufw.enable.
     local cut_off cut_rc=0
     cut_off=$(_ufw_unadmitted_listeners) || cut_rc=$?
+    _ufw_say_ssh_opened "$plan"
     _ufw_say_cut_off "$cut_off" "$cut_rc"
     if ! confirm_critical "$(i18n 'ufw.confirm_default_deny')"; then
         _ufw_run_undo "${undo[@]}"
