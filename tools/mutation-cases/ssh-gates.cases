@@ -79,5 +79,16 @@ run_case "verify/revert-reads-as-skip" 1 \
 
 # A session lost before the answer leaves the change applied.
 run_case "verify/signal-keeps-change" 1 \
-    "    trap '_ssh_revert_unverified; _ssh_close_rescue_port; exit 130' INT TERM HUP" \
-    "    trap '_ssh_close_rescue_port; exit 130' INT TERM HUP"
+    "    trap 'set +e; _ssh_revert_unverified; _ssh_close_rescue_port; exit 130' INT TERM HUP" \
+    "    trap 'set +e; _ssh_close_rescue_port; exit 130' INT TERM HUP"
+
+# Errexit live in the signal trap: the first failed print to a hung-up terminal
+# ends it after the drop-in is restored and before sshd reloads it.
+run_case "verify/hangup-skips-reload" 1 \
+    "    trap 'set +e; _ssh_revert_unverified; _ssh_close_rescue_port; exit 130' INT TERM HUP" \
+    "    trap '_ssh_revert_unverified; _ssh_close_rescue_port; exit 130' INT TERM HUP"
+
+# The same in the EXIT trap.
+run_case "verify/exit-skips-reload" 1 \
+    '    trap "set +e; _ssh_revert_unverified; _ssh_close_rescue_port${prior_exit[2]:+; ${prior_exit[2]}}" EXIT' \
+    '    trap "_ssh_revert_unverified; _ssh_close_rescue_port${prior_exit[2]:+; ${prior_exit[2]}}" EXIT'

@@ -209,42 +209,6 @@ _ssh_match_pattern() {
     [[ "$1" == $pat ]]
 }
 
-# Address $1 as decimal words: 4 octets, or 8 hextets with `::` expanded.
-_ssh_ip_words() {
-    local ip="$1" w
-    local -a head=() tail=() out=()
-    validate_ip "$ip" || return 1
-    if [[ "$ip" != *:* ]]; then
-        IFS=. read -ra out <<<"$ip"
-        for w in "${out[@]}"; do printf '%d ' "$((10#$w))"; done
-        return 0
-    fi
-    [[ "${ip%%::*}" == "" ]] || IFS=: read -ra head <<<"${ip%%::*}"
-    [[ "$ip" == *::* && -n "${ip#*::}" ]] && IFS=: read -ra tail <<<"${ip#*::}"
-    out=("${head[@]}")
-    for (( w = ${#head[@]} + ${#tail[@]}; w < 8; w++ )); do out+=(0); done
-    out+=("${tail[@]}")
-    for w in "${out[@]}"; do printf '%d ' "$((16#$w))"; done
-}
-
-# Is address $1 inside $2, an address or address/prefix? Addresses of different
-# families never match, as in sshd.
-_ssh_addr_in_cidr() {
-    local len width bits i
-    local -a a=() b=()
-    read -ra a <<<"$(_ssh_ip_words "$1")"
-    read -ra b <<<"$(_ssh_ip_words "${2%%/*}")"
-    (( ${#a[@]} > 0 && ${#a[@]} == ${#b[@]} )) || return 1
-    width=$(( ${#a[@]} == 4 ? 8 : 16 ))
-    len=$(( ${#a[@]} * width ))
-    [[ "$2" == */* ]] && len=$(( 10#${2#*/} ))
-    for (( i = 0; len > 0; i++ )); do
-        bits=$(( len < width ? len : width ))
-        (( ((a[i] ^ b[i]) >> (width - bits)) == 0 )) || return 1
-        len=$(( len - bits ))
-    done
-}
-
 # Does the HOST of a USER@HOST entry (comma list of addresses, CIDRs or wildcards,
 # `!` negating) admit client address $1? Judged as sshd does with UseDNS off,
 # where the host name is the address: any negated hit refuses.
@@ -256,7 +220,7 @@ _ssh_host_list_admits() {
         neg=0
         [[ "$entry" == '!'* ]] && { neg=1; entry="${entry#!}"; }
         if _ssh_valid_cidr "$entry"; then
-            _ssh_addr_in_cidr "$ip" "$entry" || continue
+            ip_in_cidr "$ip" "$entry" || continue
         else
             _ssh_match_pattern "${ip,,}" "${entry,,}" || continue
         fi
@@ -1273,12 +1237,14 @@ SSH_RESCUE_TRAPS_ARMED=0
 
 # Close the rescue on exit or a signal. The caller's EXIT command is chained
 # after the close: run from the EXIT trap, the close puts it back too late.
+# set +e first: bash re-arms errexit in a trap, and one print to a hung-up
+# terminal would end it between restoring the drop-in and reloading sshd.
 _ssh_rescue_arm_traps() {
     local -a prior_exit=()
     SSH_RESCUE_PRIOR_TRAPS=$(trap -p EXIT INT TERM HUP)
     eval "prior_exit=($(trap -p EXIT))"
-    trap "_ssh_revert_unverified; _ssh_close_rescue_port${prior_exit[2]:+; ${prior_exit[2]}}" EXIT
-    trap '_ssh_revert_unverified; _ssh_close_rescue_port; exit 130' INT TERM HUP
+    trap "set +e; _ssh_revert_unverified; _ssh_close_rescue_port${prior_exit[2]:+; ${prior_exit[2]}}" EXIT
+    trap 'set +e; _ssh_revert_unverified; _ssh_close_rescue_port; exit 130' INT TERM HUP
     SSH_RESCUE_TRAPS_ARMED=1
 }
 

@@ -231,3 +231,20 @@ run_case "listeners/one-family-unmarked" 1 \
 run_case "enable/failed-enable-keeps-rules" 1 \
     '            _ufw_run_undo "${undo[@]}"' \
     '            :'
+
+# A DENY or REJECT on the tuple the SSH rule takes is rewritten to ALLOW by ufw.
+run_case "unblock/check-skipped" 1 \
+    '            if act=$(_ufw_blocking_tuple "$p" "$f"); then' \
+    '            if false; then'
+
+run_case "unblock/ipv6-half-unchecked" 1 \
+    '        for f in ${fam:-$(_ufw_families)}; do' \
+    '        for f in ${fam:-v4}; do'
+
+run_case "unblock/reject-missed" 1 \
+    '            if ($4 ~ /^(deny|reject)/ && $5 == "tcp" && $6 == ENVIRON["P"] && $8 == "any" &&' \
+    '            if ($4 ~ /^deny/ && $5 == "tcp" && $6 == ENVIRON["P"] && $8 == "any" &&'
+
+run_case "unblock/logged-missed" 1 \
+    '            if ($4 ~ /^(deny|reject)/ && $5 == "tcp" && $6 == ENVIRON["P"] && $8 == "any" &&' \
+    '            if ($4 ~ /^(deny|reject)$/ && $5 == "tcp" && $6 == ENVIRON["P"] && $8 == "any" &&'

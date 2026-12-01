@@ -73,8 +73,8 @@ run_case "traps/second-close-clears-caller" 1 \
 # Run from the EXIT trap, the close restores the caller's EXIT command too late
 # for it to run.
 run_case "traps/caller-exit-not-chained" 1 \
-    '    trap "_ssh_revert_unverified; _ssh_close_rescue_port${prior_exit[2]:+; ${prior_exit[2]}}" EXIT' \
-    "    trap '_ssh_revert_unverified; _ssh_close_rescue_port' EXIT"
+    '    trap "set +e; _ssh_revert_unverified; _ssh_close_rescue_port${prior_exit[2]:+; ${prior_exit[2]}}" EXIT' \
+    "    trap 'set +e; _ssh_revert_unverified; _ssh_close_rescue_port' EXIT"
 
 # The rescue's own default key files: a key the main daemon reads elsewhere fails there.
 run_case "config/key-files-not-copied" 1 \

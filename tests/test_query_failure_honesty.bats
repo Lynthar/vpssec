@@ -511,6 +511,18 @@ SH
     [ "$(_kernel_ipv6_fw_emitted)" = "kernel.ipv6_firewall_unreadable failed" ]
 }
 
+@test "kernel: ufw's IPV6 is read as ufw reads it: the last line wins, in any case" {
+    _fw_probes_answer 'exit 0'
+    _vpssec_stub ufw 0 "Status: active"
+    DISTRO_UFW_DEFAULTS="$BATS_TEST_TMPDIR/ufw"
+    printf 'IPV6=yes\nIPV6=no\n' > "$DISTRO_UFW_DEFAULTS"
+    [ "$(_kernel_ipv6_fw_emitted)" = "kernel.ipv6_firewall_missing failed" ]
+
+    state_init
+    printf 'IPV6=YES\n' > "$DISTRO_UFW_DEFAULTS"
+    [ "$(_kernel_ipv6_fw_emitted)" = "kernel.ipv6_firewall_ok passed" ]
+}
+
 @test "kernel: an ip6tables listing that fails is unknown, not an empty ruleset" {
     _fw_probes_answer 'exit 0'
     _vpssec_stub ip6tables 1

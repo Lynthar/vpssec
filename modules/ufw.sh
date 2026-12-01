@@ -59,10 +59,8 @@ _ufw_rule_files() {
 # and the kernel has IPv6, as ufw itself decides. Otherwise ufw loads no IPv6 rule, filters
 # no IPv6 packet, and refuses to add an IPv6-only one.
 _ufw_families() {
-    local v
-    v=$(fw_ufw_default IPV6)
     echo v4
-    [[ "${v,,}" == yes && -d /proc/sys/net/ipv6 ]] && echo v6
+    fw_ufw_ipv6_on && [[ -d /proc/sys/net/ipv6 ]] && echo v6
     return 0
 }
 
@@ -116,15 +114,6 @@ _ufw_admits_port() {
     return 1
 }
 
-# Is address $1 inside rule source $2 (an address or address/prefix)? ssh.sh holds
-# the one implementation.
-_ufw_addr_in() {
-    if [[ "${VPSSEC_MODULE_LOADED[ssh]:-0}" != 1 ]]; then
-        module_load ssh || return 1
-    fi
-    _ssh_addr_in_cidr "$1" "$2"
-}
-
 # Does the first rule ufw would try for source $2 on TCP port $1 let it in? A rule the
 # address cannot settle (interface, destination, source port) is passed over if it admits
 # and ends the search if it blocks. No for an address of a family ufw does not filter.
@@ -133,7 +122,7 @@ _ufw_admits_source() {
     [[ "$ip" == *:* ]] && fam=v6
     [[ "$fam" == v4 || "$(_ufw_families)" == *v6* ]] || return 1
     while IFS=$'\t' read -r v src sport dst iface; do
-        _ufw_addr_in "$ip" "$src" || continue
+        ip_in_cidr "$ip" "$src" || continue
         if [[ "$sport" == any && "$iface" == - ]] && _ufw_wild "$dst"; then
             [[ "$v" == admit ]]
             return
@@ -150,7 +139,7 @@ _ufw_admits_everywhere() {
     [[ "$1" == *:* ]] && fam=v6
     while IFS=$'\t' read -r v src sport dst iface; do
         [[ "$v" == admit && "$sport" == any && "$iface" == - ]] && _ufw_wild "$dst" \
-            && _ufw_addr_in "$1" "$src" && return 0
+            && ip_in_cidr "$1" "$src" && return 0
     done < <(_ufw_inbound_rules any any "$fam")
     return 1
 }
@@ -203,28 +192,6 @@ _ufw_ssh_ports_unopened() {
             echo "$port ${lacking[0]}"
         fi
     done < <(get_ssh_ports)
-}
-
-# Pure-data variant of _ufw_get_ipv6_setting for tests. $1 is the text
-# of /etc/default/ufw. Returns "yes" or "no". Defaults to "yes" (the
-# UFW package default since ~2014).
-_ufw_parse_ipv6_setting() {
-    local val
-    val=$(awk -F= '
-        /^IPV6=/ {
-            v = $2
-            gsub(/^[[:space:]"]+|[[:space:]"]+$/, "", v)
-            print tolower(v)
-            exit
-        }
-    ' <<<"$1")
-    echo "${val:-yes}"
-}
-
-_ufw_get_ipv6_setting() {
-    local text=""
-    [[ -f /etc/default/ufw ]] && text=$(cat /etc/default/ufw 2>/dev/null)
-    _ufw_parse_ipv6_setting "$text"
 }
 
 # Pure-data variant. Returns 0 if input contains a global-scope inet6
@@ -518,10 +485,7 @@ _ufw_audit_ssh_rule() {
 }
 
 _ufw_audit_ipv6_consistency() {
-    local ipv6_setting
-    ipv6_setting=$(_ufw_get_ipv6_setting)
-
-    if [[ "$ipv6_setting" == "yes" ]]; then
+    if fw_ufw_ipv6_on; then
         check_emit "ufw.ipv6_managed" low passed
         print_ok "$(i18n 'ufw.ipv6_managed')"
         return
@@ -612,14 +576,42 @@ _ufw_fix_install() {
     fi
 }
 
+# DENY or REJECT, when a rule of family $2 blocks TCP port $1 from anywhere on exactly the
+# tuple `ufw allow` would add: ufw matches rules without their action and rewrites it to ALLOW.
+_ufw_blocking_tuple() {
+    local file
+    file=$(_ufw_rule_files "$2")
+    [[ -n "$file" ]] || return 1
+    P="$1" awk '
+        $1 == "###" && $2 == "tuple" && $3 == "###" {
+            n = NF
+            if ($n ~ /^comment=/) n--
+            if ($4 ~ /^(deny|reject)/ && $5 == "tcp" && $6 == ENVIRON["P"] && $8 == "any" &&
+                $7 ~ /^(0\.0\.0\.0|::)\/0$/ && $9 ~ /^(0\.0\.0\.0|::)\/0$/ && $n == "in") {
+                sub(/_.*/, "", $4)
+                print toupper($4)
+                found = 1
+                exit
+            }
+        }
+        END { exit !found }
+    ' "$file"
+}
+
 # Add an SSH rule open to anywhere per stdin line, "<port>" for every family ufw filters
 # or "<port> <v4|v6>" for one, appending its delete command to the array named $1. Fails
-# on the first rule ufw refuses.
+# on the first rule ufw refuses, or would turn from a block into ALLOW.
 _ufw_allow_ssh_ports() {
     local -n _undo=$1
-    local p fam rule
+    local p fam rule f act
     while read -r p fam; do
         [[ -n "$p" ]] || continue
+        for f in ${fam:-$(_ufw_families)}; do
+            if act=$(_ufw_blocking_tuple "$p" "$f"); then
+                print_error "$(i18n 'ufw.ssh_rule_would_unblock' "port=$p" "action=$act")"
+                return 1
+            fi
+        done
         case "$fam" in
             v4) rule="from 0.0.0.0/0 to any port $p proto tcp" ;;
             v6) rule="from ::/0 to any port $p proto tcp" ;;

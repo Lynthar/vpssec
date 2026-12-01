@@ -758,6 +758,42 @@ validate_ip() {
     return 1
 }
 
+# Address $1 as decimal words: 4 octets, or 8 hextets with `::` expanded.
+_ip_words() {
+    local ip="$1" w
+    local -a head=() tail=() out=()
+    validate_ip "$ip" || return 1
+    if [[ "$ip" != *:* ]]; then
+        IFS=. read -ra out <<<"$ip"
+        for w in "${out[@]}"; do printf '%d ' "$((10#$w))"; done
+        return 0
+    fi
+    [[ "${ip%%::*}" == "" ]] || IFS=: read -ra head <<<"${ip%%::*}"
+    [[ "$ip" == *::* && -n "${ip#*::}" ]] && IFS=: read -ra tail <<<"${ip#*::}"
+    out=("${head[@]}")
+    for (( w = ${#head[@]} + ${#tail[@]}; w < 8; w++ )); do out+=(0); done
+    out+=("${tail[@]}")
+    for w in "${out[@]}"; do printf '%d ' "$((16#$w))"; done
+}
+
+# Is address $1 inside $2, an address or address/prefix? Addresses of different
+# families never match, as in sshd and ufw.
+ip_in_cidr() {
+    local len width bits i
+    local -a a=() b=()
+    read -ra a <<<"$(_ip_words "$1")"
+    read -ra b <<<"$(_ip_words "${2%%/*}")"
+    (( ${#a[@]} > 0 && ${#a[@]} == ${#b[@]} )) || return 1
+    width=$(( ${#a[@]} == 4 ? 8 : 16 ))
+    len=$(( ${#a[@]} * width ))
+    [[ "$2" == */* ]] && len=$(( 10#${2#*/} ))
+    for (( i = 0; len > 0; i++ )); do
+        bits=$(( len < width ? len : width ))
+        (( ((a[i] ^ b[i]) >> (width - bits)) == 0 )) || return 1
+        len=$(( len - bits ))
+    done
+}
+
 # --- File Operations (Safe) ---
 
 # Per-session manifest of files a fix CREATED. backup_restore deletes the

@@ -1,60 +1,52 @@
 #!/usr/bin/env bats
-# Tests for the IPv6-consistency helpers: /etc/default/ufw IPV6=no on a host
-# with a global v6 address means v6 traffic bypasses UFW entirely. These pure
-# data helpers are the primitives the audit function composes.
+# The IPv6-consistency check: /etc/default/ufw not turning IPv6 on, on a host with
+# a global v6 address, means v6 traffic bypasses UFW entirely.
 
 load helpers.bash
 
 setup() {
-    _vpssec_load
+    _vpssec_load core/distro.sh core/state.sh
     # shellcheck source=/dev/null
     source "$(_vpssec_repo_root)/modules/ufw.sh"
+    state_init
+    DISTRO_UFW_DEFAULTS="$BATS_TEST_TMPDIR/default-ufw"
+    _host_has_global_ipv6() { return 0; }
 }
 
-# ---------- _ufw_parse_ipv6_setting ----------
-
-@test "ipv6 setting: explicit yes" {
-    run _ufw_parse_ipv6_setting "IPV6=yes"
-    [ "$status" -eq 0 ]
-    [ "$output" = "yes" ]
+# The ipv6 check the audit emits for defaults file text $1: "<id> <status>".
+_ipv6_check_for() {
+    printf '%s\n' "$1" > "$DISTRO_UFW_DEFAULTS"
+    _ufw_audit_ipv6_consistency >/dev/null
+    jq -r '.[] | select(.id | startswith("ufw.ipv6_")) | "\(.id) \(.status)"' "$VPSSEC_STATE/checks.json"
 }
 
-@test "ipv6 setting: explicit no" {
-    run _ufw_parse_ipv6_setting "IPV6=no"
-    [ "$status" -eq 0 ]
-    [ "$output" = "no" ]
+# ---------- reading IPV6 as ufw does ----------
+
+@test "ipv6 check: IPV6=yes is managed" {
+    [ "$(_ipv6_check_for 'IPV6=yes')" = "ufw.ipv6_managed passed" ]
 }
 
-@test "ipv6 setting: missing IPV6= → defaults to yes" {
-    run _ufw_parse_ipv6_setting "DEFAULT_INPUT_POLICY=DROP
-ENABLED=yes"
-    [ "$status" -eq 0 ]
-    [ "$output" = "yes" ]
+@test "ipv6 check: IPV6=no on a host with global v6 is a bypass" {
+    [ "$(_ipv6_check_for 'IPV6=no')" = "ufw.ipv6_bypass failed" ]
 }
 
-@test "ipv6 setting: empty input → defaults to yes" {
-    run _ufw_parse_ipv6_setting ""
-    [ "$status" -eq 0 ]
-    [ "$output" = "yes" ]
+@test "ipv6 check: no IPV6 line is off, as ufw reads it" {
+    [ "$(_ipv6_check_for $'DEFAULT_INPUT_POLICY=DROP\nENABLED=yes')" = "ufw.ipv6_bypass failed" ]
 }
 
-@test "ipv6 setting: case-insensitive (IPV6=YES → yes)" {
-    run _ufw_parse_ipv6_setting "IPV6=YES"
-    [ "$status" -eq 0 ]
-    [ "$output" = "yes" ]
+@test "ipv6 check: the value is read in any case and with quotes" {
+    [ "$(_ipv6_check_for 'IPV6=YES')" = "ufw.ipv6_managed passed" ]
+    state_init
+    [ "$(_ipv6_check_for 'IPV6="no"')" = "ufw.ipv6_bypass failed" ]
 }
 
-@test "ipv6 setting: quoted value handled (IPV6=\"no\")" {
-    run _ufw_parse_ipv6_setting 'IPV6="no"'
-    [ "$status" -eq 0 ]
-    [ "$output" = "no" ]
+@test "ipv6 check: the last IPV6 line wins, as ufw reads it" {
+    [ "$(_ipv6_check_for $'IPV6=yes\nIPV6=no')" = "ufw.ipv6_bypass failed" ]
 }
 
-@test "ipv6 setting: only the first IPV6= line is used" {
-    run _ufw_parse_ipv6_setting "IPV6=no
-IPV6=yes"
-    [ "$status" -eq 0 ]
-    [ "$output" = "no" ]
+@test "ipv6 check: IPv6 off on a host without global v6 is no traffic to bypass" {
+    _host_has_global_ipv6() { return 1; }
+    [ "$(_ipv6_check_for 'IPV6=no')" = "ufw.ipv6_no_traffic passed" ]
 }
 
 # ---------- _host_has_global_ipv6_from_text ----------

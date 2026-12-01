@@ -835,7 +835,9 @@ IPv4、IPv6 两份规则库分开看，缺哪族补哪族（`/etc/default/ufw` �
 在公网地址上监听、却没有规则对全网放行的服务（启用后外面就连不上；只被限定来源或网卡的规则放行的，下面注明是哪几条；
 只缺一个地址族的，用那一族的通配地址标出，如 `tcp/80@::`；DHCP 客户端与 docker-proxy 不算，前者 UFW 自带放行，
 后者的流量不经 UFW 的入站链），等你手打 `yes` 才启用。这些服务 vpssec 不替你放行：要继续对外服务的，先自己加规则
-再回答。带日志的规则（`ufw allow log 22/tcp`）与普通放行同等看待，不会被改写。UFW 已启用、但有 SSH 端口没被放行时
+再回答。带日志的规则（`ufw allow log 22/tcp`）与普通放行同等看待，不会被改写。某个 SSH 端口已有一条对全网的
+DENY / REJECT（如 `ufw deny 22/tcp`）时，补放行会被 ufw 原地改成 ALLOW，所以补 SSH 规则的三个修复（`ufw.enable`、
+`ufw.set_default_deny`、`ufw.allow_ssh`）都直接中止、点名那条规则，什么都不改：先自己删掉或收窄它再重跑。UFW 已启用、但有 SSH 端口没被放行时
 （`ufw.no_ssh_rule`），`ufw.allow_ssh`（安全）只补缺的那几个端口
 
 **修复方法**（Debian / Ubuntu）:
@@ -941,11 +943,12 @@ ufw allow from 10.0.0.0/8 to any port 3306
 
 **检测内容**: 检查 UFW 是否同时管理 IPv6 流量
 
-**为什么重要**: `/etc/default/ufw` 中 `IPV6=no` 会让 UFW 只生效于 IPv4。
+**为什么重要**: `/etc/default/ufw` 中 `IPV6=no` 会让 UFW 只生效于 IPv4；没有 `IPV6=` 这一行也一样
+（UFW 只认 `IPV6=yes`，写了多行时以最后一行为准）。
 如果主机本身有全局 IPv6 地址（多数云厂商默认会下发 v6），那么所有
 IPv6 入站连接都直接绕过 UFW 规则——你以为只放行了 22，但任何监听
 `::` 的服务（Redis、PostgreSQL、应用调试端口等）都暴露在 v6 公网上。
-UFW 默认 `IPV6=yes`，只有手动改过才会触发本告警。
+UFW 装好时就写着 `IPV6=yes`，只有改过或删掉这一行才会触发本告警。
 
 **通过条件**: 满足以下任一即可：
 - `/etc/default/ufw` 设为 `IPV6=yes`（UFW 同时管理 v4/v6 流量）

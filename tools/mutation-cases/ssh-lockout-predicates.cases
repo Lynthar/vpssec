@@ -72,10 +72,6 @@ run_case "host/negation-ignored" 1 \
     '        (( neg )) && return 1' \
     '        :'
 
-run_case "cidr/prefix-ignored" 1 \
-    '    [[ "$2" == */* ]] && len=$(( 10#${2#*/} ))' \
-    '    :'
-
 # Read as a bash glob, `[x]` would admit the user x.
 run_case "pattern/brackets-as-glob" 1 \
     '            *)       pat+="\\$c" ;;' \

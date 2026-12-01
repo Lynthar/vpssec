@@ -1,8 +1,8 @@
 # Mutation cases: tests/test_ssh_lockout_predicates.bats against core/common.sh.
 # mutate-suite: core/common.sh tests/test_ssh_lockout_predicates.bats
 #
-# The two core halves of the SSH lockout gates: which keys give a shell, and
-# which client address sshd is asked about.
+# The core halves of the SSH lockout gates: which keys give a shell, which
+# client address sshd is asked about, and whether it falls in a host's CIDR.
 
 # Keys that force a command, pin a source or are a CA counted for the gate.
 run_case "keys/login-filter-dropped" 1 \
@@ -13,3 +13,8 @@ run_case "keys/login-filter-dropped" 1 \
 run_case "addr/session-ignored" 1 \
     '    local dump addr="${SSHD_CONN_ADDR:-none}"' \
     '    local dump addr=none'
+
+# The prefix dropped: an address/prefix host pattern is read as one exact address.
+run_case "cidr/prefix-ignored" 1 \
+    '    [[ "$2" == */* ]] && len=$(( 10#${2#*/} ))' \
+    '    :'

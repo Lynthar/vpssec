@@ -821,6 +821,14 @@ fw_ufw_default() {
          END { gsub(/^[ \t"\047]+|[ \t"\047]+$/, "", v); print v }' "$DISTRO_UFW_DEFAULTS"
 }
 
+# Does ufw's defaults file turn its IPv6 filtering on? Read as ufw reads it: the
+# last IPV6= wins, in any case, and no such line is off.
+fw_ufw_ipv6_on() {
+    local v
+    v=$(fw_ufw_default IPV6)
+    [[ "${v,,}" == yes ]]
+}
+
 # The file ufw hands to `sysctl -p` each time it starts or reloads: IPT_SYSCTL
 # in its defaults. Empty when none is named.
 fw_ufw_sysctl_file() { fw_ufw_default IPT_SYSCTL; }
@@ -921,7 +929,7 @@ fw_ipv6_filtered() {
     case "$backend" in
         ufw)
             [[ -r "$DISTRO_UFW_DEFAULTS" ]] || return 2
-            grep -q '^IPV6=yes' "$DISTRO_UFW_DEFAULTS" && return 0
+            fw_ufw_ipv6_on && return 0
             return 1 ;;
         firewalld) return 0 ;;
     esac

@@ -57,7 +57,7 @@ run_case "allowed/one-port-enough" 1 \
 
 # IPV6=no: ufw loads no IPv6 rule, so a stale IPv6 tuple would read as an open port.
 run_case "families/ipv6-setting-ignored" 1 \
-    '    [[ "${v,,}" == yes && -d /proc/sys/net/ipv6 ]] && echo v6' \
+    '    fw_ufw_ipv6_on && [[ -d /proc/sys/net/ipv6 ]] && echo v6' \
     '    echo v6'
 
 run_case "unopened/families-merged" 1 \
@@ -69,7 +69,7 @@ run_case "unopened/one-family-as-both" 1 \
     '            echo "$port"'
 
 run_case "source/address-ignored" 1 \
-    '        _ufw_addr_in "$ip" "$src" || continue' \
+    '        ip_in_cidr "$ip" "$src" || continue' \
     '        :'
 
 # An allow on an interface taken as settled lets in a session that came in elsewhere.

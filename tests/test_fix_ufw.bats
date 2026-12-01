@@ -39,15 +39,12 @@ setup() {
 
     # ufw.enable holds harden_network's keys in ufw's sysctl file through
     # kernel.sh, which the engine loads; test_fix_kernel.bats covers that helper.
-    declare -gA VPSSEC_MODULE_LOADED=([kernel]=1 [networking]=1 [ssh]=1)
+    declare -gA VPSSEC_MODULE_LOADED=([kernel]=1 [networking]=1)
     _kernel_ufw_align_persisted() { echo "ufw-sysctl-align" >> "$VPSSEC_STUB_LOG"; }
 
-    # ufw.enable names the public listeners it will cut off, through networking.sh,
-    # and matches the session's address against rule sources through ssh.sh.
+    # ufw.enable names the public listeners it will cut off, through networking.sh.
     # shellcheck source=/dev/null
     source "$(_vpssec_repo_root)/modules/networking.sh"
-    # shellcheck source=/dev/null
-    source "$(_vpssec_repo_root)/modules/ssh.sh"
     _vpssec_stub ss
 }
 
@@ -677,6 +674,19 @@ _call_at() {
     _vpssec_stub_called ufw 'allow 22/tcp'
 }
 
+@test "enable: a DENY on the very rule SSH would get is not turned into ALLOW" {
+    # ufw matches rules without their action: `allow 22/tcp` rewrites `deny 22/tcp` in place.
+    i18n_load en_US
+    _tuple deny tcp 22 0.0.0.0/0 any 0.0.0.0/0 in
+    confirm_critical() { return 0; }
+
+    run _ufw_fix_enable
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"22/tcp has a DENY rule"* ]]
+    [ "$(cat "$UFW_USER_RULES")" = '### tuple ### deny tcp 22 0.0.0.0/0 any 0.0.0.0/0 in' ]
+    _vpssec_refute _vpssec_stub_called ufw 'enable$'
+}
+
 # ==============================================================================
 # ufw.set_default_deny — the other way to cut the session
 # ==============================================================================
@@ -815,6 +825,19 @@ _call_at() {
     _ufw_active
     run _ufw_fix_default_deny
     [[ "$output" == *"SSH port 22 will be open to everyone"*"CONFIRM-PROMPT"* ]]
+}
+
+@test "default deny: a REJECT on the IPv6 half of the SSH rule is not turned into ALLOW" {
+    _ufw_active
+    _ipv6_managed
+    _tuple6 reject_log tcp 22 ::/0 any ::/0 in
+    confirm_critical() { return 0; }
+
+    run _ufw_fix_default_deny
+    [ "$status" -eq 1 ]
+    grep -qx '### tuple ### reject_log tcp 22 ::/0 any ::/0 in' "$UFW_USER6_RULES"
+    [ ! -s "$UFW_USER_RULES" ]
+    grep -qx allow "$ufw_policy"
 }
 
 @test "default deny: an SSH rule ufw holds for IPv6 only gets its IPv4 half before the flip" {
@@ -978,6 +1001,15 @@ _call_at() {
 
     run _ufw_fix_allow_ssh
     [ "$status" -eq 1 ]
+}
+
+@test "allow ssh: a logged DENY on a second port's SSH rule fails the fix and takes back the first" {
+    _sshd_ports 22 2222
+    _tuple deny_log tcp 2222 0.0.0.0/0 any 0.0.0.0/0 in
+
+    run _ufw_fix_allow_ssh
+    [ "$status" -eq 1 ]
+    [ "$(cat "$UFW_USER_RULES")" = '### tuple ### deny_log tcp 2222 0.0.0.0/0 any 0.0.0.0/0 in' ]
 }
 
 # ==============================================================================

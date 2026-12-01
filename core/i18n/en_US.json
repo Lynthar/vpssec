@@ -319,6 +319,7 @@
     "default_deny_set": "Default incoming policy set to deny",
     "default_deny_failed": "Failed to set default policy",
     "ssh_rule_failed": "Failed to add SSH rule",
+    "ssh_rule_would_unblock": "Port {port}/tcp has a {action} rule from anywhere, and ufw would turn it into ALLOW when the SSH rule is added. Nothing was changed: remove or narrow that rule yourself, then run this fix again.",
     "fix_enable_firewall": "Enable a system firewall (firewalld on RHEL, nftables/ufw on Arch)",
     "f_open_anywhere": "{port} open to Anywhere",
     "f_open_anywhere_review": "{port} open to Anywhere (review if needed)",

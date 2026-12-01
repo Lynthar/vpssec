@@ -215,6 +215,57 @@ _answers_then() {
     [ ! -e "$SSH_HARDENING_DROPIN" ]
 }
 
+# At the main-login question the session drops ($1: hup) or the shell exits
+# (exit), and its terminal is gone: every print fails from then on.
+_terminal_gone_at_second_question() {
+    _LEAVE_BY="$1"
+    _ssh_open_rescue_port() { touch "$BATS_TEST_TMPDIR/rescue-up"; _ssh_rescue_arm_traps; }
+    confirm_critical() {
+        if [[ -e "$BATS_TEST_TMPDIR/asked-once" ]]; then
+            print_ok() { return 1; }; print_info() { return 1; }
+            print_warn() { return 1; }; print_error() { return 1; }
+            touch "$BATS_TEST_TMPDIR/left"
+            if [[ "$_LEAVE_BY" == hup ]]; then kill -HUP "$BASHPID"; else exit 1; fi
+        fi
+        touch "$BATS_TEST_TMPDIR/asked-once"
+        return 0
+    }
+}
+
+# As vpssec runs a fix: errexit on, the fix called as a condition.
+_fix_in_errexit_shell() {
+    (
+        trap - EXIT ERR
+        set -e
+        eval "$(sed -n '/^_ssh_close_rescue_port()/,/^}/p' "$(_vpssec_repo_root)/modules/ssh.sh")"
+        if _ssh_fix_disable_password_auth; then :; fi
+    ) > /dev/null 2>&1 || true
+}
+
+@test "a session dropped with its terminal gone still reloads the setting it put back" {
+    _admins_are alice
+    _users_with_keys alice
+    _root_can_key_login no
+    _terminal_gone_at_second_question hup
+
+    _fix_in_errexit_shell
+    [ -e "$BATS_TEST_TMPDIR/left" ]
+    [ ! -e "$SSH_HARDENING_DROPIN" ]
+    [ "$(grep -c 'reload' "$VPSSEC_STUB_LOG")" -ge 2 ]
+}
+
+@test "an exit before the main login is confirmed, terminal gone, still reloads the setting it put back" {
+    _admins_are alice
+    _users_with_keys alice
+    _root_can_key_login no
+    _terminal_gone_at_second_question exit
+
+    _fix_in_errexit_shell
+    [ -e "$BATS_TEST_TMPDIR/left" ]
+    [ ! -e "$SSH_HARDENING_DROPIN" ]
+    [ "$(grep -c 'reload' "$VPSSEC_STUB_LOG")" -ge 2 ]
+}
+
 @test "password-off gate: refuses while public key authentication is off" {
     # Keys on disk are no way in when sshd will not offer publickey: with
     # passwords off too, sshd would accept no method at all.

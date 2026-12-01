@@ -16,10 +16,6 @@ setup() {
     # ufw manages both families, as shipped; the host's own defaults file is not read.
     DISTRO_UFW_DEFAULTS="$BATS_TEST_TMPDIR/default-ufw"
     printf 'IPV6=yes\n' > "$DISTRO_UFW_DEFAULTS"
-    # Rule sources are matched against an address through ssh.sh.
-    # shellcheck source=/dev/null
-    source "$(_vpssec_repo_root)/modules/ssh.sh"
-    declare -gA VPSSEC_MODULE_LOADED=([ssh]=1)
 }
 
 # One tuple, in the format ufw writes to user.rules ($1) or user6.rules ($1=6).
