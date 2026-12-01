@@ -46,6 +46,8 @@ setup() {
     # shellcheck source=/dev/null
     source "$(_vpssec_repo_root)/modules/networking.sh"
     _vpssec_stub ss
+    # ip6tables cannot list INPUT, so ufw would leave IPv6 alone, unless a test says otherwise.
+    _vpssec_stub ip6tables 1
 }
 
 _ipv6_managed() { printf 'IPV6=yes\n' > "$DISTRO_UFW_DEFAULTS"; }
@@ -329,11 +331,13 @@ _call_at() {
     [[ "$output" != *"tcp/443"* && "$output" != *8443* ]]
 }
 
-@test "enable: what ufw lets in anyway is not named: the DHCP client, docker-proxy" {
+@test "enable: what ufw lets in anyway is not named: the DHCP clients, docker-proxy" {
     # before.rules admits DHCP replies; published ports are DNAT-forwarded past INPUT.
     i18n_load en_US
+    _ipv6_managed
     _ss_says \
         'udp   UNCONN 0      0            0.0.0.0:68         0.0.0.0:*    users:(("dhclient",pid=400,fd=7))' \
+        'udp   UNCONN 0      0      [2001:db8::1]:546         [::]:*    users:(("dhcpcd",pid=612,fd=11))' \
         'tcp   LISTEN 0      4096         0.0.0.0:8080       0.0.0.0:*    users:(("docker-proxy",pid=900,fd=4))'
     confirm_critical() { echo "CONFIRM-PROMPT" >&2; return 1; }
 
@@ -495,6 +499,57 @@ _call_at() {
 
     run _ufw_fix_enable
     [[ "$output" == *"no rescue rule"*"CONFIRM-PROMPT"* ]]
+}
+
+@test "enable: a session over IPv6 is refused while ufw filters no IPv6 by rule, before any rule is added" {
+    # Enabled with IPV6 off, ufw drops all IPv6: the SSH rule reaches IPv4 alone, and it
+    # refuses `allow from <v6>` outright (ERROR: IPv6 support not enabled).
+    i18n_load en_US
+    VPSSEC_QUIET_SCAN=0
+    _operator_at 2001:db8:5::9
+    confirm_critical() { return 0; }
+
+    run _ufw_fix_enable
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"2001:db8:5::9"*"IPV6=yes"* ]]
+    _vpssec_refute _vpssec_stub_called ufw 'allow'
+    _vpssec_refute _vpssec_stub_called ufw 'enable'
+}
+
+@test "enable: ufw dropping all IPv6 once enabled is said before the confirmation" {
+    # The session's address is unknown here: it may be one of those cut off.
+    i18n_load en_US
+    _vpssec_stub ip6tables 0
+    _host_has_global_ipv6() { return 0; }
+    confirm_critical() { echo "CONFIRM-PROMPT" >&2; return 1; }
+
+    run _ufw_fix_enable
+    [[ "$output" == *"drops all IPv6"*"CONFIRM-PROMPT"* ]]
+}
+
+@test "enable: nothing is said of IPv6 that ufw filters by rule, leaves alone, or the host lacks" {
+    i18n_load en_US
+    _host_has_global_ipv6() { return 0; }
+    confirm_critical() { echo "CONFIRM-PROMPT" >&2; return 1; }
+
+    run _ufw_fix_enable
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"CONFIRM-PROMPT"* ]]
+    [[ "$output" != *"drops all IPv6"* ]]
+
+    _vpssec_stub ip6tables 0
+    _ipv6_managed
+    run _ufw_fix_enable
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"CONFIRM-PROMPT"* ]]
+    [[ "$output" != *"drops all IPv6"* ]]
+
+    printf 'IPV6=no\n' > "$DISTRO_UFW_DEFAULTS"
+    _host_has_global_ipv6() { return 1; }
+    run _ufw_fix_enable
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"CONFIRM-PROMPT"* ]]
+    [[ "$output" != *"drops all IPv6"* ]]
 }
 
 @test "enable: a refused enable is reported as failure" {
@@ -1086,6 +1141,30 @@ SH
 
     run _ufw_fix_enable
     [[ "$output" == *"Could not add the rescue rule"*"CONFIRM-PROMPT"* ]]
+}
+
+@test "enable: a rescue rule that cannot be added does not promise the session stays open" {
+    # The SSH port rules keep this session only if they admit its address and port.
+    _operator_at 203.0.113.9
+    _vpssec_stub_script ufw <<SH
+case "\$1" in
+    allow)
+        [[ "\$2" == from ]] && exit 1
+        echo "### tuple ### allow tcp \${2%/*} 0.0.0.0/0 any 0.0.0.0/0 in" >> "$UFW_USER_RULES"
+        ;;
+esac
+exit 0
+SH
+    i18n_load en_US
+    confirm_critical() { echo "CONFIRM-PROMPT" >&2; return 1; }
+
+    run _ufw_fix_enable
+    [[ "$output" == *"Could not add the rescue rule"*"only if"*"CONFIRM-PROMPT"* ]]
+    [[ "$output" != *"keep this session open"* ]]
+
+    unset SSH_CONNECTION
+    run _ufw_fix_enable
+    [[ "$output" == *"no rescue rule"*"only if"*"CONFIRM-PROMPT"* ]]
 }
 
 @test "enable: a rescue rule that cannot be added is reported, not announced as done" {

@@ -198,8 +198,8 @@ run_case "listeners/list-failure-reads-none" 1 \
     '    listeners=$(_net_list_listeners) || return 0'
 
 run_case "listeners/dhcp-client-named" 1 \
-    '            [[ "${proto%6}/$port" == udp/68 || "${proto%6}/$port" == udp/546 ]] && continue' \
-    '            [[ "${proto%6}/$port" == udp/546 ]] && continue'
+    '            _net_dhcp_client_port "$proto" "$port" && continue' \
+    '            :'
 
 run_case "listeners/docker-proxy-named" 1 \
     '            [[ "$proc" == docker-proxy ]] && continue' \
@@ -248,3 +248,31 @@ run_case "unblock/reject-missed" 1 \
 run_case "unblock/logged-missed" 1 \
     '            if ($4 ~ /^(deny|reject)/ && $5 == "tcp" && $6 == ENVIRON["P"] && $8 == "any" &&' \
     '            if ($4 ~ /^(deny|reject)$/ && $5 == "tcp" && $6 == ENVIRON["P"] && $8 == "any" &&'
+
+# A session over IPv6 with IPV6 off: ufw drops all IPv6 once enabled, and no SSH or
+# rescue rule reaches it. Not refused, or refused whatever IPV6 says.
+run_case "ipv6-session/not-refused" 1 \
+    '    if [[ "$current_ip" == *:* ]] && ! fw_ufw_ipv6_on; then' \
+    '    if false; then'
+
+run_case "ipv6-session/refused-with-ipv6-on" 1 \
+    '    if [[ "$current_ip" == *:* ]] && ! fw_ufw_ipv6_on; then' \
+    '    if [[ "$current_ip" == *:* ]]; then'
+
+# The drop of all IPv6 said before the confirmation: never, or where ufw filters IPv6
+# by rule, leaves it alone (ip6tables cannot list INPUT), or the host has none.
+run_case "ipv6-drop/unsaid" 1 \
+    '    if ! fw_ufw_ipv6_on && fw_ufw_ipv6_dropped && _host_has_global_ipv6; then' \
+    '    if false; then'
+
+run_case "ipv6-drop/said-with-ipv6-on" 1 \
+    '    if ! fw_ufw_ipv6_on && fw_ufw_ipv6_dropped && _host_has_global_ipv6; then' \
+    '    if fw_ufw_ipv6_dropped && _host_has_global_ipv6; then'
+
+run_case "ipv6-drop/said-where-ufw-skips-ipv6" 1 \
+    '    if ! fw_ufw_ipv6_on && fw_ufw_ipv6_dropped && _host_has_global_ipv6; then' \
+    '    if ! fw_ufw_ipv6_on && _host_has_global_ipv6; then'
+
+run_case "ipv6-drop/said-without-ipv6" 1 \
+    '    if ! fw_ufw_ipv6_on && fw_ufw_ipv6_dropped && _host_has_global_ipv6; then' \
+    '    if ! fw_ufw_ipv6_on && fw_ufw_ipv6_dropped; then'

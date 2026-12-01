@@ -1,0 +1,46 @@
+Package files:
+ 100 /var/lib/dpkg/status
+     release a=now
+ 500 http://ports.ubuntu.com/ubuntu-ports jammy-security/multiverse arm64 Packages
+     release v=22.04,o=Ubuntu,a=jammy-security,n=jammy,l=Ubuntu,c=multiverse,b=arm64
+     origin ports.ubuntu.com
+ 500 http://ports.ubuntu.com/ubuntu-ports jammy-security/universe arm64 Packages
+     release v=22.04,o=Ubuntu,a=jammy-security,n=jammy,l=Ubuntu,c=universe,b=arm64
+     origin ports.ubuntu.com
+ 500 http://ports.ubuntu.com/ubuntu-ports jammy-security/restricted arm64 Packages
+     release v=22.04,o=Ubuntu,a=jammy-security,n=jammy,l=Ubuntu,c=restricted,b=arm64
+     origin ports.ubuntu.com
+ 500 http://ports.ubuntu.com/ubuntu-ports jammy-security/main arm64 Packages
+     release v=22.04,o=Ubuntu,a=jammy-security,n=jammy,l=Ubuntu,c=main,b=arm64
+     origin ports.ubuntu.com
+ 100 http://ports.ubuntu.com/ubuntu-ports jammy-backports/universe arm64 Packages
+     release v=22.04,o=Ubuntu,a=jammy-backports,n=jammy,l=Ubuntu,c=universe,b=arm64
+     origin ports.ubuntu.com
+ 100 http://ports.ubuntu.com/ubuntu-ports jammy-backports/main arm64 Packages
+     release v=22.04,o=Ubuntu,a=jammy-backports,n=jammy,l=Ubuntu,c=main,b=arm64
+     origin ports.ubuntu.com
+ 500 http://ports.ubuntu.com/ubuntu-ports jammy-updates/multiverse arm64 Packages
+     release v=22.04,o=Ubuntu,a=jammy-updates,n=jammy,l=Ubuntu,c=multiverse,b=arm64
+     origin ports.ubuntu.com
+ 500 http://ports.ubuntu.com/ubuntu-ports jammy-updates/universe arm64 Packages
+     release v=22.04,o=Ubuntu,a=jammy-updates,n=jammy,l=Ubuntu,c=universe,b=arm64
+     origin ports.ubuntu.com
+ 500 http://ports.ubuntu.com/ubuntu-ports jammy-updates/restricted arm64 Packages
+     release v=22.04,o=Ubuntu,a=jammy-updates,n=jammy,l=Ubuntu,c=restricted,b=arm64
+     origin ports.ubuntu.com
+ 500 http://ports.ubuntu.com/ubuntu-ports jammy-updates/main arm64 Packages
+     release v=22.04,o=Ubuntu,a=jammy-updates,n=jammy,l=Ubuntu,c=main,b=arm64
+     origin ports.ubuntu.com
+ 500 http://ports.ubuntu.com/ubuntu-ports jammy/multiverse arm64 Packages
+     release v=22.04,o=Ubuntu,a=jammy,n=jammy,l=Ubuntu,c=multiverse,b=arm64
+     origin ports.ubuntu.com
+ 500 http://ports.ubuntu.com/ubuntu-ports jammy/universe arm64 Packages
+     release v=22.04,o=Ubuntu,a=jammy,n=jammy,l=Ubuntu,c=universe,b=arm64
+     origin ports.ubuntu.com
+ 500 http://ports.ubuntu.com/ubuntu-ports jammy/restricted arm64 Packages
+     release v=22.04,o=Ubuntu,a=jammy,n=jammy,l=Ubuntu,c=restricted,b=arm64
+     origin ports.ubuntu.com
+ 500 http://ports.ubuntu.com/ubuntu-ports jammy/main arm64 Packages
+     release v=22.04,o=Ubuntu,a=jammy,n=jammy,l=Ubuntu,c=main,b=arm64
+     origin ports.ubuntu.com
+Pinned packages:

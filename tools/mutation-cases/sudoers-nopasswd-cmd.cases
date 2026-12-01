@@ -23,3 +23,25 @@ run_case "nopasswd-cmd/chroot-ignored" 1 \
 run_case "nopasswd-cmd/never-counted" 1 \
     '                    if (auth == "N") { anyn = 1; nn++; one = c; if (setenv || chroot) wide = 1 }' \
     '                    if (auth == "N") { anyn = 1; one = c; if (setenv || chroot) wide = 1 }'
+
+# What the finding shows of a rule: file, who and command paths. Arguments can
+# carry a password, and an escaped comma does not end one.
+run_case "shown/escaped-comma-splits" 1 \
+    '                if (c == "\\") { cur = cur substr(s, i, 2); i++; continue }' \
+    '                i = i'
+
+run_case "shown/arguments-kept" 1 \
+    '            sub(/ .*/, "", c)' \
+    '            c = c'
+
+run_case "shown/path-repeated" 1 \
+    '            if (c == "" || index(", " list ", ", ", " c ", ")) return list' \
+    '            if (c == "") return list'
+
+run_case "shown/password-command-listed" 1 \
+    '                    if (auth == "N") paths = addpath(paths, c)' \
+    '                    paths = addpath(paths, c)'
+
+run_case "shown/defaults-whole-line" 1 \
+    '                            "Defaults" (bind == "" ? "" : c bind) " " ps[i]' \
+    '                            disp'

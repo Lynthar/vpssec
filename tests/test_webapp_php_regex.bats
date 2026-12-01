@@ -17,49 +17,43 @@ setup() {
 @test "disable_functions: 'popen' is NOT considered disabled when only proc_open is listed" {
     # Original substring grep falsely matched 'popen' against
     # 'proc_open' — masking real exposure.
-    _webapp_get_php_config() { echo "proc_open"; }
     PHP_DANGEROUS_FUNCTIONS=("popen")
-    run _webapp_php_disable_functions
+    run _webapp_php_disable_functions "proc_open"
     [ "$status" -eq 0 ]
     [[ "$output" == *"popen"* ]]
 }
 
 @test "disable_functions: exact 'popen' in list IS considered disabled" {
-    _webapp_get_php_config() { echo "popen,exec"; }
     PHP_DANGEROUS_FUNCTIONS=("popen")
-    run _webapp_php_disable_functions
+    run _webapp_php_disable_functions "popen,exec"
     [ "$status" -eq 0 ]
     [[ "$output" != *"popen"* ]]
 }
 
 @test "disable_functions: tolerates spaces around tokens" {
-    _webapp_get_php_config() { echo "exec , popen ,system"; }
     PHP_DANGEROUS_FUNCTIONS=("popen")
-    run _webapp_php_disable_functions
+    run _webapp_php_disable_functions "exec , popen ,system"
     [ "$status" -eq 0 ]
     [[ "$output" != *"popen"* ]]
 }
 
 @test "disable_functions: 'exec' is NOT disabled when only mb_exec_dir is listed" {
-    _webapp_get_php_config() { echo "mb_exec_dir"; }
     PHP_DANGEROUS_FUNCTIONS=("exec")
-    run _webapp_php_disable_functions
+    run _webapp_php_disable_functions "mb_exec_dir"
     [ "$status" -eq 0 ]
     [[ "$output" == *"exec"* ]]
 }
 
 @test "disable_functions: token at start of list works" {
-    _webapp_get_php_config() { echo "exec,popen,system"; }
     PHP_DANGEROUS_FUNCTIONS=("exec")
-    run _webapp_php_disable_functions
+    run _webapp_php_disable_functions "exec,popen,system"
     [ "$status" -eq 0 ]
     [[ "$output" != *"exec"* ]]
 }
 
 @test "disable_functions: token at end of list works" {
-    _webapp_get_php_config() { echo "popen,system,exec"; }
     PHP_DANGEROUS_FUNCTIONS=("exec")
-    run _webapp_php_disable_functions
+    run _webapp_php_disable_functions "popen,system,exec"
     [ "$status" -eq 0 ]
     [[ "$output" != *"exec"* ]]
 }
@@ -118,29 +112,28 @@ EOF
 
 # --- FPM pool overrides ---
 
-# A pool.d/www.conf holding $1, beside the php.ini the reader is given.
+# A pool.d/www.conf holding $1, in the pool directory the reader is given.
 _pool_says() {
     fpm="$BATS_TEST_TMPDIR/php/8.2/fpm"
     mkdir -p "$fpm/pool.d"
-    : > "$fpm/php.ini"
     printf '[www]\n%s\n' "$1" > "$fpm/pool.d/www.conf"
 }
 
 @test "pool: php_admin_flag, the boolean form, is read" {
     # Debian's stock www.conf documents booleans with php_admin_flag.
     _pool_says 'php_admin_flag[allow_url_include] = on'
-    run _webapp_read_pool_directive allow_url_include "$fpm/php.ini"
+    run _webapp_read_pool_directive allow_url_include "$fpm/pool.d"
     [ "$output" = "on" ]
 }
 
 @test "pool: php_flag is read too" {
     _pool_says 'php_flag[display_errors] = On'
-    run _webapp_read_pool_directive display_errors "$fpm/php.ini"
+    run _webapp_read_pool_directive display_errors "$fpm/pool.d"
     [ "$output" = "On" ]
 }
 
 @test "pool: php_admin_value is still read" {
     _pool_says 'php_admin_value[allow_url_include] = 1'
-    run _webapp_read_pool_directive allow_url_include "$fpm/php.ini"
+    run _webapp_read_pool_directive allow_url_include "$fpm/pool.d"
     [ "$output" = "1" ]
 }

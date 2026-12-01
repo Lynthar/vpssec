@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
-# A secret planted where the audit looks (a cron line, a process's argv, the
-# alert config) must not reach checks.json, the three reports, the log, the
+# A secret planted where the audit looks (a cron line, a sudoers rule, a process's
+# argv, the alert config) must not reach checks.json, the three reports, the log, the
 # terminal or --json-only stdout. Findings name where to look, never the value.
 
 load helpers.bash
@@ -146,6 +146,38 @@ _refute_canary_on_disk() {
     _refute_canary_on_disk
     # Where to look, and what was preloaded.
     [ "$(_desc_of malware.ld_preload)" = "${MALWARE_ENV_FILES[0]}:1: LD_PRELOAD=/tmp/evil.so" ]
+}
+
+@test "canary: a passwordless sudo rule's arguments reach no report, log or terminal" {
+    # shellcheck source=/dev/null
+    source "$(_vpssec_repo_root)/modules/users.sh"
+    _vpssec_stub sudo 0 'Sudo version 1.9.16'
+    _vpssec_stub sshd 255
+    SUDOERS_FILE="$BATS_TEST_TMPDIR/sudoers"
+    # The rsync rule hides the canary after an escaped comma, which sudo reads
+    # as part of the argument, not as the start of another command.
+    cat > "$SUDOERS_FILE" <<S
+root ALL=(ALL:ALL) ALL
+backup ALL=(root) NOPASSWD: /usr/bin/mysqldump -uroot -p$CANARY --all-databases
+deploy ALL=(root) /usr/bin/apt-get update, NOPASSWD: /usr/bin/rsync -e ssh\,-p$CANARY, /bin/systemctl restart app
+Defaults:deploy !authenticate,mailto="ops-$CANARY@example.invalid"
+S
+
+    run users_audit
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"$CANARY"* ]]
+    # Where to look: file, who and which commands, never what they are given.
+    [ "$(_desc_of users.nopasswd_sudo)" = "$SUDOERS_FILE: backup NOPASSWD: /usr/bin/mysqldump; $SUDOERS_FILE: deploy NOPASSWD: /usr/bin/rsync, /bin/systemctl; $SUDOERS_FILE: Defaults:deploy !authenticate" ]
+
+    VPSSEC_JSON_ONLY=1
+    run report_generate_all
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"$CANARY"* ]]
+    VPSSEC_JSON_ONLY=0
+    _report_write_files
+    [ -s "$VPSSEC_REPORTS/summary.md" ]
+    [ -s "$VPSSEC_REPORTS/summary.sarif" ]
+    _refute_canary_on_disk
 }
 
 @test "canary: a hidden process is reported by its binary, not its argv" {

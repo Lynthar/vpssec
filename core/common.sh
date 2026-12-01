@@ -1406,9 +1406,9 @@ _sudo_is_rs() {
     [[ "$v" == sudo-rs* ]]
 }
 
-# sudoers as tab-separated records in sudo's reading order; "-" stands for an
-# empty field, which read's IFS would swallow. G file who N|P|- text: all commands as
-# root; T file who text cmd|-: NOPASSWD; D file g|u|r|c who 0|1 text (none on sudo-rs).
+# sudoers as tab-separated records in sudo's reading order, "-" for an empty field
+# (read's IFS would swallow it). G file who N|P|- text: all commands as root; T file who
+# text cmd|- shown: NOPASSWD; D file g|u|r|c who 0|1 shown (not on sudo-rs). shown: no arguments.
 _sudoers_records() {
     local rs=""
     _sudo_is_rs && rs=1
@@ -1467,17 +1467,25 @@ _sudoers_records() {
                 if (it[i] == "+ALL" || it[i] == "+root" || it[i] == "+#0") return 1
             return 0
         }
-        # Comma split that keeps a Runas_Spec "(a, b : c)" whole.
+        # Comma split that keeps a Runas_Spec "(a, b : c)" whole. A backslash
+        # escapes the next character: "a\,b" is one argument, not two commands.
         function specs(s, out,   n, d, i, c, cur) {
             n = 0; d = 0; cur = ""
             for (i = 1; i <= length(s); i++) {
                 c = substr(s, i, 1)
+                if (c == "\\") { cur = cur substr(s, i, 2); i++; continue }
                 if (c == "(") d++
                 else if (c == ")") d--
                 if (c == "," && d == 0) { out[++n] = cur; cur = "" } else cur = cur c
             }
             out[++n] = cur
             return n
+        }
+        # The list with the path of command c added once, never its arguments.
+        function addpath(list, c) {
+            sub(/ .*/, "", c)
+            if (c == "" || index(", " list ", ", ", " c ", ")) return list
+            return list (list == "" ? "" : ", ") c
         }
         BEGIN {
             SEP = "\034"
@@ -1516,7 +1524,8 @@ _sudoers_records() {
                 np = split(rest, ps, ",")
                 for (i = 1; i <= np; i++)
                     if (ps[i] == "authenticate" || ps[i] == "!authenticate")
-                        rec[++n] = "D" SEP file SEP cls SEP bind SEP (ps[i] == "authenticate") SEP disp
+                        rec[++n] = "D" SEP file SEP cls SEP bind SEP (ps[i] == "authenticate") SEP \
+                            "Defaults" (bind == "" ? "" : c bind) " " ps[i]
                 next
             }
             if (!sp) next
@@ -1535,7 +1544,7 @@ _sudoers_records() {
                     continue
                 }
                 runas = "\001"; auth = "-"; anyn = 0; full = 0; fauth = "-"
-                setenv = 0; wide = 0; nn = 0; one = ""
+                setenv = 0; wide = 0; nn = 0; one = ""; paths = ""
                 m = specs(f[4], sp_)
                 for (j = 1; j <= m; j++) {
                     c = sp_[j]; sub(/^ /, "", c)
@@ -1555,6 +1564,7 @@ _sudoers_records() {
                         c = substr(c, RLENGTH + 1); sub(/^ /, "", c)
                     }
                     if (auth == "N") { anyn = 1; nn++; one = c; if (setenv || chroot) wide = 1 }
+                    if (auth == "N") paths = addpath(paths, c)
                     if (cmnd_full(c, 0) && runas_root(runas)) { full = 1; fauth = auth }
                 }
                 # The one command a NOPASSWD rule names, when it is a plain path:
@@ -1562,7 +1572,7 @@ _sudoers_records() {
                 if (nn != 1 || wide || one !~ /^\// || one ~ /[][*?\\]/) one = "-"
                 pr = principals(f[3], "U", 0); if (pr == "") pr = "-"
                 if (full) print "G\t" f[2] "\t" pr "\t" fauth "\t" f[5]
-                if (anyn) print "T\t" f[2] "\t" pr "\t" f[5] "\t" one
+                if (anyn) print "T\t" f[2] "\t" pr "\t" f[5] "\t" one "\t" f[3] " NOPASSWD: " paths
             }
         }'
 }

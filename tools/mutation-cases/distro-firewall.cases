@@ -22,40 +22,45 @@ run_case "firewall/failure-still-reads-none" 1 \
 
 # A drop policy on the input hook no longer counts as filtering (nft, iptables).
 run_case "firewall/nft-drop-policy-ignored" 1 \
-    '            if (input && $0 ~ /policy[ \t]+(drop|reject)/) f = 1' \
-    '            if (0) f = 1'
+    '            if ($0 ~ /hook[ \t]+input/) base[cur] = ($0 ~ /policy[ \t]+drop/) ? "drop" : "accept"' \
+    '            if ($0 ~ /hook[ \t]+input/) base[cur] = "accept"'
 
 run_case "firewall/iptables-drop-policy-ignored" 1 \
-    '        /^-P INPUT (DROP|REJECT)/ { f = 1; next }' \
-    '        /^-P INPUT (DROP|REJECT)/ { next }'
+    '        $1 == "-P" && $2 == "INPUT" { policy = $3; next }' \
+    '        $1 == "-P" && $2 == "INPUT" { next }'
 
-# fail2ban's table, or the chains of fail2ban, ufw and tailscale, read as a
-# firewall again: ufw.disabled and ufw.no_firewall go unreported.
+# fail2ban's table, or the chains of fail2ban, ufw and tailscale, read as rules
+# again: their conditional rejects make the ruleset partial, not none.
 run_case "firewall/f2b-table-filters" 1 \
-    '            input = !f2b && !other' \
-    '            input = !other'
+    '            skip = ($3 == "f2b-table" || ($2 != "inet" && $2 != ENVIRON["FAM"]))' \
+    '            skip = ($2 != "inet" && $2 != ENVIRON["FAM"])'
 
 run_case "firewall/nft-component-jumps-filter" 1 \
     '        /(jump|goto)[ \t]+(f2b-|ufw6?-|ts-)/ { next }' \
     '        /(jump|goto)[ \t]+(nomatch-)/ { next }'
 
 run_case "firewall/iptables-component-jumps-filter" 1 \
-    '            if (t == "" || t ~ /^(f2b-|ufw6?-|ts-)/) next' \
-    '            if (t == "") next'
+    '            if (t ~ /^(f2b-|ufw6?-|ts-)/) next' \
+    '            if (t ~ /^(nomatch-)/) next'
 
-# Any rule counts again, so accept-only rules under an accept policy pass.
+# Accept rules read as drops, so accept-only rules under an accept policy count.
 run_case "firewall/nft-accept-filters" 1 \
-    '        tolower($0) ~ /(^|[^a-z_-])(drop|reject|queue|jump|goto)([^a-z_-]|$)/ { f = 1 }' \
-    '        !/^[ \t]*$/ { f = 1 }'
+    '                } else if (tolower(r) ~ /(^|[^a-z_-])(drop|reject|queue)([^a-z_-]|$)/) verb[cur, n] = "drop"' \
+    '                } else verb[cur, n] = "drop"'
 
 run_case "firewall/iptables-accept-filters" 1 \
-    '            if (t !~ /^(ACCEPT|RETURN|LOG|NFLOG|ULOG|MARK|CONNMARK|CT|TRACE|AUDIT|SET|CLASSIFY|TCPMSS)$/) f = 1' \
-    '            f = 1'
+    '            else if (t == "ACCEPT") verb[$2, n] = "accept"' \
+    '            else if (t == "ACCEPT") verb[$2, n] = "drop"'
 
-# A real drop rule no longer counts as filtering.
+# A conditional drop rule no longer counts as dropping anything.
 run_case "firewall/nft-drop-rule-ignored" 1 \
-    '        tolower($0) ~ /(^|[^a-z_-])(drop|reject|queue|jump|goto)([^a-z_-]|$)/ { f = 1 }' \
-    '        0 { f = 1 }'
+    '                } else if (tolower(r) ~ /(^|[^a-z_-])(drop|reject|queue)([^a-z_-]|$)/) verb[cur, n] = "drop"' \
+    '                } else if (0) verb[cur, n] = "drop"'
+
+# Rules dropping only some packets read as no rules at all.
+run_case "firewall/partial-reads-none" 1 \
+    '    (( some == 0 )) || { echo "partial"; return 0; }' \
+    '    :'
 
 # firewalld installed but unqueryable is read as not running: an error answers
 # the question. (The `failed=1` indexes above count only the 12-space probes.)
@@ -77,8 +82,8 @@ run_case "firewall/firewalld-inactive-flagged" 1 \
 
 # An IPv4-only table read as filtering IPv6.
 run_case "ipv6/ip-table-counts" 1 \
-    '            input = !f2b && !other' \
-    '            input = !f2b'
+    '            skip = ($3 == "f2b-table" || ($2 != "inet" && $2 != ENVIRON["FAM"]))' \
+    '            skip = ($3 == "f2b-table")'
 
 # firewalld covers both stacks; distrusting it reports RHEL hosts unprotected.
 run_case "ipv6/firewalld-not-trusted" 1 \
@@ -89,6 +94,11 @@ run_case "ipv6/firewalld-not-trusted" 1 \
 run_case "ipv6/ufw-setting-ignored" 1 \
     '            fw_ufw_ipv6_on && return 0' \
     '            return 0'
+
+# With IPV6 off, ufw's drop of all IPv6 is read as no IPv6 firewall again.
+run_case "ipv6/ufw-drop-unseen" 1 \
+    '            fw_ufw_ipv6_on && return 0' \
+    '            fw_ufw_ipv6_on && return 0 || return 1'
 
 run_case "ipv6/ufw-value-case-kept" 1 \
     '    [[ "${v,,}" == yes ]]' \

@@ -1,0 +1,20 @@
+# Plant: the SUID bit on find, which findutils owns. dpkg records no file modes,
+# so package ownership cannot vouch for an s bit: find must be reported.
+TEST_DESC="SUID bit added to a packaged find triggers filesystem.suspicious_suid"
+EXPECT_ID="filesystem.suspicious_suid"
+EXPECT_STATUS="failed"
+MODULE="filesystem"
+
+_FIND="/usr/bin/find"
+
+precheck() {
+    [[ -f "$_FIND" && ! -u "$_FIND" ]]
+}
+
+mutate() {
+    chmod u+s "$_FIND"
+}
+
+restore() {
+    chmod u-s "$_FIND"
+}

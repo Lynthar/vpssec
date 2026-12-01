@@ -168,17 +168,17 @@ _find_system_users_with_shells() {
     printf '%s\n' "${suspicious[@]}"
 }
 
-# Every way sudoers lets something run without a password, one per line as
-# "<file>: <rule>": rules carrying NOPASSWD and authenticate Defaults turned off.
-# Not those for root alone: sudo never asks root for a password (sudoers(5)).
-# With argument `cmd`, each line is instead the one command the rule names, or "-".
+# Each passwordless grant (NOPASSWD rules, authenticate Defaults off; not root's alone:
+# sudo never asks root) as "<file>: <who> NOPASSWD: <command paths>", never arguments,
+# which can hold a password. `rule`: the whole rule instead; `cmd`: its one command or "-".
 _find_nopasswd_sudo() {
     local recs
     recs=$(_sudoers_records)
-    CMD="${1:-}" awk -F'\t' '
+    MODE="${1:-}" awk -F'\t' '
         function root_only(who) { return who == "+root" || who == "+#0" }
-        $1 == "T" && !root_only($3) { print (ENVIRON["CMD"] != "" ? $5 : $2 ": " $4) }
-        $1 == "D" && $5 == "0" && !($3 == "u" && root_only($4)) { print (ENVIRON["CMD"] != "" ? "-" : $2 ": " $6) }' <<<"$recs"
+        function out(rule, cmd, shown) { print (ENVIRON["MODE"] == "cmd" ? cmd : $2 ": " (ENVIRON["MODE"] == "rule" ? rule : shown)) }
+        $1 == "T" && !root_only($3) { out($4, $5, $6) }
+        $1 == "D" && $5 == "0" && !($3 == "u" && root_only($4)) { out($6, "-", $6) }' <<<"$recs"
 }
 
 # Shells, interpreters and launchers: as the one sudo command, any runs anything.
@@ -261,7 +261,7 @@ _nopasswd_is_cloudinit_only() {
     while IFS= read -r entry; do
         [[ -z "$entry" ]] && continue
 
-        # Strip "/path/to/sudoers: " prefix to get the raw rule.
+        # Strip "/path/to/sudoers: " prefix to get the grant.
         local rule="${entry#*: }"
 
         # Trim leading whitespace.
@@ -303,7 +303,7 @@ _nopasswd_is_cloudinit_only() {
 # google-sudoers group, verbatim in the agent's own file; any other wording is medium.
 _nopasswd_is_gcp_agent_only() {
     [[ "$(vpssec_cloud_provider)" == gcp ]] &&
-        [[ "$1" == "$USERS_GCP_SUDOERS: %google-sudoers ALL=(ALL:ALL) NOPASSWD:ALL" ]]
+        [[ "$(_find_nopasswd_sudo rule)" == "$USERS_GCP_SUDOERS: %google-sudoers ALL=(ALL:ALL) NOPASSWD:ALL" ]]
 }
 
 # Emits "user|uid|date|home|evidence" for recently created accounts. POSIX
@@ -840,7 +840,7 @@ users_audit() {
         if _nopasswd_is_cloudinit_only "$nopasswd"; then
             sev="low"
             title_key="users.nopasswd_sudo_cloudinit"
-        elif _nopasswd_is_gcp_agent_only "$nopasswd"; then
+        elif _nopasswd_is_gcp_agent_only; then
             sev="low"
             title_key="users.nopasswd_sudo_gcp_agent"
         elif _nopasswd_all_narrow; then

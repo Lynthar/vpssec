@@ -32,10 +32,10 @@ SSL_CERT_PATHS=(
     "/etc/pki/tls/certs"       # RHEL-family: httpd's localhost.crt lives here
 )
 
-# Web root directories
+# Default web roots, walked besides every root nginx and Apache name. Not /var/www:
+# it holds sites whose docroot is a subdirectory, with .env and .git above it.
 WEB_ROOTS=(
     "/var/www/html"
-    "/var/www"
     "/usr/share/nginx/html"
     "/home/*/public_html"
 )
@@ -113,7 +113,9 @@ APACHE_DANGEROUS_MODULES=(
     "mod_autoindex"
 )
 
-# PHP dangerous functions
+# Functions that run commands or disclose the setup, each one disable_functions can
+# turn off and a site can do without. Not eval (a language construct), assert (no
+# string code since PHP 8), create_function (gone in 8) nor curl_exec (HTTP clients).
 PHP_DANGEROUS_FUNCTIONS=(
     "exec"
     "passthru"
@@ -121,14 +123,28 @@ PHP_DANGEROUS_FUNCTIONS=(
     "system"
     "proc_open"
     "popen"
-    "curl_exec"
-    "curl_multi_exec"
     "show_source"
     "phpinfo"
-    "eval"
-    "assert"
-    "create_function"
 )
+
+# Where PHP SAPIs read their settings: PHP_ETC_DIR holds Debian's directory per
+# version and SAPI; RHEL and Arch share one php.ini, "<php.ini> <scan dir>", per layout.
+PHP_ETC_DIR="/etc/php"
+PHP_SHARED_INIS=(
+    "/etc/php.ini /etc/php.d"
+    "/etc/php/php.ini /etc/php/conf.d"
+)
+
+# The settings the PHP checks judge, as PHP names them.
+WEBAPP_PHP_KEYS=(expose_php display_errors allow_url_include disable_functions open_basedir
+    session.cookie_httponly session.cookie_secure session.use_strict_mode
+    session.upload_progress.enabled)
+
+# Filled by _webapp_php_load: the SAPIs read, by label; their settings, keyed
+# "<label>|<setting>"; and the SAPIs PHP reported no settings for.
+WEBAPP_PHP_SAPIS=()
+WEBAPP_PHP_UNREAD=()
+declare -gA WEBAPP_PHP_CONF=()
 
 # Certificate expiry warning threshold (days)
 CERT_EXPIRY_WARNING_DAYS=30
@@ -150,48 +166,57 @@ _webapp_other_webserver() {
 }
 
 _webapp_apache_installed() {
-    (command -v apache2 &>/dev/null || command -v httpd &>/dev/null) && \
+    (check_command apache2 || check_command httpd) && \
     ([[ -f "$APACHE_CONF" ]] || [[ -f "$APACHE_CONF_ALT" ]])
 }
 
-# Is PHP installed, as CLI or FPM? Production PHP typically ships only
-# php-fpm with no CLI binary, so `command -v php` alone skips the entire
-# audit exactly where it matters most.
+# Is PHP installed, as a binary or a SAPI that serves web requests? Production PHP
+# often ships php-fpm alone, so `command -v php` would skip it where it matters most.
 _webapp_php_installed() {
-    [[ -n "$(_webapp_php_bins)" ]] && return 0
-    # FPM ini files exist whenever any php<ver>-fpm package is installed.
-    compgen -G '/etc/php/*/fpm/php.ini' >/dev/null 2>&1 && return 0
-    return 1
+    [[ -n "$(_webapp_php_bins)" || -n "$(_webapp_php_sapis)" ]]
 }
 
-# Enumerate FPM php.ini files (one per installed PHP version).
-# Returns absolute paths, one per line. Empty output if no FPM install.
-_webapp_list_fpm_inis() {
-    local ini
-    for ini in /etc/php/*/fpm/php.ini; do
-        [[ -f "$ini" ]] && printf '%s\n' "$ini"
+# PHP SAPIs that serve web requests, one per line: "<sapi>\t<php.ini>\t<scan dir>\t<binary>",
+# "-" for none. FPM is asked with its own binary, which reads what the daemon does;
+# Debian's enabled mod_php and a shared php.ini with the CLI, pointed at their files.
+_webapp_php_sapis() {
+    local bin real load v row ini scan
+    local -A seen=()
+    while IFS= read -r bin; do
+        [[ "${bin##*/}" == php-fpm* && -x "$bin" ]] || continue
+        real=$(readlink -f -- "$bin") || continue
+        [[ -z "${seen[$real]:-}" ]] || continue
+        seen[$real]=1
+        printf 'FPM\t-\t-\t%s\n' "$bin"
+    done < <(_webapp_php_bins)
+    for load in "$APACHE_MODS_ENABLED"/php*.load; do
+        [[ -e "$load" && "${load##*/}" =~ ^php([0-9]+\.[0-9]+)\.load$ ]] || continue
+        v="${BASH_REMATCH[1]}"
+        ini="$PHP_ETC_DIR/$v/apache2/php.ini"
+        printf 'mod_php\t%s\t%s\t%s\n' "$ini" "${ini%/*}/conf.d" "$(command_path "php$v" || echo -)"
+    done
+    for row in ${PHP_SHARED_INIS[@]+"${PHP_SHARED_INIS[@]}"}; do
+        read -r ini scan <<<"$row"
+        [[ -f "$ini" ]] || continue
+        printf 'PHP\t%s\t%s\t%s\n' "$ini" "$scan" "$(command_path php || echo -)"
     done
 }
 
-# Read one php.ini directive from the file plus its conf.d/, with PHP's
-# last-occurrence-wins semantics. Args: <key> <main php.ini>.
-_webapp_read_ini_directive() {
-    local key="$1"
-    local ini_file="$2"
-    local conf_d="${ini_file%/*}/conf.d"
-    grep -hE "^[[:space:]]*${key}[[:space:]]*=" \
-        "$ini_file" "$conf_d"/*.ini 2>/dev/null | \
-        tail -1 | \
-        sed -E 's/^[^=]*=[[:space:]]*//; s/[[:space:]]*$//; s/^"(.*)"$/\1/; s/^'\''(.*)'\''$/\1/'
+# PHP's own report of its settings (`<command> -i`, phpinfo as text): "<name>\t<value>"
+# per "name => local value => master value" line and per configuration-file line,
+# "no value" as empty. Fails when no directive came back: not PHP, or PHP failed.
+_webapp_php_info() {
+    "$@" -i 2>/dev/null | LC_ALL=C awk -F' => ' '
+        NF >= 2 && !($1 in seen) { seen[$1] = 1; print $1 "\t" ($2 == "no value" ? "" : $2) }
+        END { exit !("expose_php" in seen) }'
 }
 
-# FPM pool overrides for a directive: php_admin_value / php_admin_flag force,
-# php_value / php_flag allow runtime override (flag is the boolean form). The
-# LAST value across all pools wins: one weakened pool exposes the host.
+# FPM pool overrides for directive $1 in pool directory $2: php_admin_value /
+# php_admin_flag force, php_value / php_flag allow runtime override (flag is the
+# boolean form). The LAST value across all pools wins: one weakened pool exposes the host.
 _webapp_read_pool_directive() {
     local key="$1"
-    local fpm_ini="$2"
-    local pool_d="${fpm_ini%/*}/pool.d"
+    local pool_d="$2"
     [[ -d "$pool_d" ]] || return 0
     grep -hE "^[[:space:]]*php_(admin_)?(value|flag)\[${key}\][[:space:]]*=" \
         "$pool_d"/*.conf 2>/dev/null | \
@@ -199,37 +224,59 @@ _webapp_read_pool_directive() {
         sed -E 's/^[^=]*=[[:space:]]*//; s/[[:space:]]*$//; s/^"(.*)"$/\1/; s/^'\''(.*)'\''$/\1/'
 }
 
-# Effective PHP value for a directive. NEVER read it from `php -i`: that is
-# the CLI SAPI, independent of the FPM SAPI that serves web requests. With FPM
-# present this walks each FPM php.ini, then conf.d, then pool.d, last winning.
-_webapp_get_php_config() {
-    local key="$1"
-    local result=""
-    local found_fpm=0
+# Asks every SAPI in _webapp_php_sapis for WEBAPP_PHP_KEYS, filling the WEBAPP_PHP_*
+# globals; call it in this shell. A SAPI is labelled "<php.ini> (<sapi>)", and one
+# PHP gave nothing for is listed unread, never judged on PHP's defaults.
+_webapp_php_load() {
+    WEBAPP_PHP_SAPIS=()
+    WEBAPP_PHP_UNREAD=()
+    WEBAPP_PHP_CONF=()
+    local sapi ini scan bin info label name value conf_dir pools pooled
+    local -A loaded=() got=()
+    while IFS=$'\t' read -r sapi ini scan bin; do
+        # A shared php.ini an FPM binary reported loading is judged as that FPM's.
+        [[ -z "${loaded[$ini]:-}" ]] || continue
+        info=""
+        if [[ "$sapi" == FPM ]]; then
+            info=$(_webapp_php_info "$bin") || info=""
+        elif [[ "$bin" != - ]]; then
+            info=$(_webapp_php_info env PHP_INI_SCAN_DIR="$scan" "$bin" -c "$ini") || info=""
+        fi
+        if [[ -z "$info" ]]; then
+            [[ "$sapi" == FPM ]] && ini="$bin"
+            WEBAPP_PHP_UNREAD+=("$ini ($sapi)")
+            continue
+        fi
+        got=()
+        while IFS=$'\t' read -r name value; do
+            if [[ -n "$name" ]]; then got[$name]="$value"; fi
+        done <<<"$info"
+        pools=""
+        if [[ "$sapi" == FPM ]]; then
+            conf_dir="${got[Configuration File (php.ini) Path]:-}"
+            ini="${got[Loaded Configuration File]:-}"
+            [[ "$ini" == /* ]] || ini="$conf_dir/php.ini"
+            loaded[$ini]=1
+            # Debian names the pool directory pool.d, RHEL and Arch php-fpm.d.
+            pools="$conf_dir/pool.d"
+            [[ -d "$pools" ]] || pools="$conf_dir/php-fpm.d"
+        fi
+        label="$ini ($sapi)"
+        WEBAPP_PHP_SAPIS+=("$label")
+        for name in "${WEBAPP_PHP_KEYS[@]}"; do
+            value="${got[$name]:-}"
+            if [[ -n "$pools" ]]; then
+                pooled=$(_webapp_read_pool_directive "$name" "$pools") || pooled=""
+                [[ -z "$pooled" ]] || value="$pooled"
+            fi
+            WEBAPP_PHP_CONF["$label|$name"]="$value"
+        done
+    done < <(_webapp_php_sapis)
+}
 
-    local ini
-    while IFS= read -r ini; do
-        [[ -z "$ini" ]] && continue
-        found_fpm=1
-        local v
-        # Base value from php.ini + conf.d.
-        v=$(_webapp_read_ini_directive "$key" "$ini")
-        [[ -n "$v" ]] && result="$v"
-        # Pool overrides (php_admin_value / php_value) win over base.
-        local pool_v
-        pool_v=$(_webapp_read_pool_directive "$key" "$ini")
-        [[ -n "$pool_v" ]] && result="$pool_v"
-    done < <(_webapp_list_fpm_inis)
-
-    # Fallback: only when no FPM install was detected. We deliberately
-    # do NOT mix CLI output with FPM output — that would let CLI
-    # settings mask FPM weaknesses on hosts where both exist.
-    if (( found_fpm == 0 )) && command -v php &>/dev/null; then
-        result=$(php -i 2>/dev/null | grep -i "^$key" | head -1 | \
-            awk -F'=>' '{print $2}' | tr -d ' ')
-    fi
-
-    echo "$result"
+# Setting $2 of SAPI $1, as _webapp_php_load read it.
+_webapp_php_conf() {
+    printf '%s' "${WEBAPP_PHP_CONF["$1|$2"]:-}"
 }
 
 # --- Nginx Security Check Functions ---
@@ -417,7 +464,8 @@ _webapp_nginx_header_targets() {
 # 1 = no page (empty reply, redirect elsewhere); 2 = curl failed, its code printed.
 _webapp_probe_headers() {
     local url="$1" origin="" out rc hops=0 code location names
-    local -a opts=(-gsk -o /dev/null -D - -A vpssec --connect-timeout 2 --max-time 5)
+    # -q first, so no .curlrc applies, and no proxy: the request must reach this host.
+    local -a opts=(-q --noproxy '*' -gsk -o /dev/null -D - -A vpssec --connect-timeout 2 --max-time 5)
     [[ "$2" == - ]] || opts+=(--resolve "$2")
     [[ "$url" =~ ^[a-z]+://[^/]+ ]] && origin="${BASH_REMATCH[0]}"
     while :; do
@@ -590,11 +638,30 @@ _webapp_tls_finding() {
     fi
 }
 
-# TLS servers allowing a protocol in WEAK_SSL_PROTOCOLS, one finding line each.
+# The major version of the OpenSSL nginx was built with (nginx -V); empty for
+# another TLS library. Built and running versions share a major: the soname differs.
+_webapp_nginx_openssl_major() {
+    nginx -V 2>&1 | LC_ALL=C sed -n 's/^built with OpenSSL \([0-9][0-9]*\)\..*/\1/p'
+}
+
+# True when cipher string $1 leaves OpenSSL at security level 0: the last
+# @SECLEVEL= in it wins, and without one the library's default (1 or more) holds.
+_webapp_seclevel_zero() {
+    local lvl
+    lvl=$(grep -oE '@SECLEVEL=[0-9]+' <<<"$1" | tail -1)
+    [[ "${lvl#@SECLEVEL=}" =~ ^0+$ ]]
+}
+
+# TLS servers that can negotiate a protocol in WEAK_SSL_PROTOCOLS, one finding line
+# each. OpenSSL 3 refuses TLS 1.1 and older above security level 0, so there a weak
+# name counts only where the server's ciphers drop to it; any other library, by name.
 _webapp_nginx_ssl_protocols() {
-    local name protos pfrom _c _cf tok wl weak
-    while IFS=$'\t' read -r name protos pfrom _c _cf; do
+    local name protos pfrom ciphers _cf tok wl weak major by_name=1
+    major=$(_webapp_nginx_openssl_major)
+    [[ "$major" =~ ^[0-9]+$ ]] && (( major >= 3 )) && by_name=0
+    while IFS=$'\t' read -r name protos pfrom ciphers _cf; do
         [[ "$protos" == - ]] && continue
+        (( by_name )) || _webapp_seclevel_zero "$ciphers" || continue
         weak=()
         # Each token compared EXACTLY: a substring match makes the weak
         # "TLSv1" match "TLSv1.2", flagging every correctly hardened server.
@@ -675,12 +742,12 @@ _webapp_apache_directive() {
     echo "$last"
 }
 
-# ServerSignature, lowercased; "default" (On) when unset.
+# ServerSignature, lowercased; off, Apache's default, when unset.
 _webapp_apache_server_signature() {
     local v
     v=$(_webapp_apache_directive ServerSignature)
     v="${v,,}"
-    echo "${v:-default}"
+    echo "${v:-off}"
 }
 
 # ServerTokens as written; Full, Apache's default, when unset.
@@ -696,6 +763,26 @@ _webapp_apache_trace() {
     v=$(_webapp_apache_directive TraceEnable)
     v="${v,,}"
     echo "${v:-on}"
+}
+
+# Absolute DocumentRoots of an installed Apache, one per line, quotes removed: from
+# the files the directives are read from, and Debian's enabled sites (RHEL keeps
+# its virtual hosts in conf.d). Config left by a removed Apache names no site.
+_webapp_apache_docroots() {
+    _webapp_apache_installed || return 0
+    local f
+    {
+        _webapp_apache_conf_files
+        for f in "$APACHE_SITES_ENABLED"/*.conf; do
+            if [[ -f "$f" ]]; then printf '%s\n' "$f"; fi
+        done
+    } | while IFS= read -r f; do
+        LC_ALL=C awk 'tolower($1) == "documentroot" {
+            v = $0; sub(/^[ \t]*[^ \t]+[ \t]+/, "", v); sub(/[ \t\r]+$/, "", v)
+            if (v ~ /^".*"$/) v = substr(v, 2, length(v) - 2)
+            if (v ~ /^\//) print v
+        }' "$f"
+    done
 }
 
 # Check directory indexing
@@ -756,12 +843,6 @@ _webapp_apache_modules() {
 
 # --- PHP Security Check Functions ---
 
-# Check expose_php
-_webapp_php_expose() {
-    local val=$(_webapp_get_php_config "expose_php")
-    echo "${val:-On}"
-}
-
 # True when a PHP boolean ini value is enabled. PHP accepts On/True/Yes/1 in
 # ANY case, so a case-sensitive comparison misreads it in both directions.
 _webapp_php_is_true() {
@@ -769,22 +850,10 @@ _webapp_php_is_true() {
     [[ "$v" == "1" || "$v" == "on" || "$v" == "true" || "$v" == "yes" ]]
 }
 
-# Check display_errors
-_webapp_php_display_errors() {
-    local val=$(_webapp_get_php_config "display_errors")
-    echo "${val:-Off}"
-}
-
-# Check allow_url_include
-_webapp_php_allow_url_include() {
-    local val=$(_webapp_get_php_config "allow_url_include")
-    echo "${val:-Off}"
-}
-
-# Check open_basedir
-_webapp_php_open_basedir() {
-    local val=$(_webapp_get_php_config "open_basedir")
-    echo "${val:-none}"
+# True when display_errors value $1 shows errors to the client: on in any boolean
+# spelling, or stdout, as the CLI reports it. stderr goes to the server's log.
+_webapp_php_displays_errors() {
+    _webapp_php_is_true "$1" || [[ "${1,,}" == stdout ]]
 }
 
 # The patch release that fixed php2shell (CVE-2026-109618 / 109619) on each
@@ -803,12 +872,13 @@ _webapp_php2shell_affected() {
     (( major == 8 && minor == 6 && patch == 0 )) && [[ "$rest" =~ ^(alpha|beta|RC[1-3]$) ]]
 }
 
-# Candidate PHP executables, one path per line: the CLI and FPM on PATH, and
-# the versioned FPM binaries (php-fpm8.2, php-fpm7.4, ...).
+# Candidate PHP executables, one path per line: the CLI and FPM on PATH, and the
+# versioned FPM binaries (php-fpm8.2, ...). No probe may fail: read through < <(...)
+# under errexit, a failed one ends the list there, and an FPM-only host lists nothing.
 _webapp_php_bins() {
-    command -v php 2>/dev/null
-    command -v php-fpm 2>/dev/null
-    compgen -G '/usr/sbin/php-fpm*'
+    command_path php || true
+    command_path php-fpm || true
+    compgen -G '/usr/sbin/php-fpm*' || true
 }
 
 # "binary<TAB>version" for each PHP executable on the host, FPM and CLI, as
@@ -853,11 +923,20 @@ _webapp_audit_php2shell() {
     else
         confirm=$(i18n 'webapp.php2shell_confirm_unknown')
     fi
-    stopgap=$(_webapp_get_php_config session.upload_progress.enabled)
-    if _webapp_php_is_true "${stopgap:-On}"; then
-        stopgap=$(i18n 'webapp.php2shell_stopgap_on')
-    else
+    local label
+    local -a open=()
+    for label in ${WEBAPP_PHP_SAPIS[@]+"${WEBAPP_PHP_SAPIS[@]}"}; do
+        if _webapp_php_is_true "$(_webapp_php_conf "$label" session.upload_progress.enabled)"; then
+            open+=("$label")
+        fi
+    done
+    if (( ${#open[@]} )); then
+        printf -v joined '%s; ' "${open[@]}"
+        stopgap=$(i18n 'webapp.php2shell_stopgap_on' "sapis=${joined%; }")
+    elif (( ${#WEBAPP_PHP_SAPIS[@]} )); then
         stopgap=$(i18n 'webapp.php2shell_stopgap_off')
+    else
+        stopgap=$(i18n 'webapp.php2shell_stopgap_unread')
     fi
     printf -v joined '%s; ' "${found[@]}"
     check_emit "webapp.php2shell" info failed \
@@ -867,11 +946,11 @@ _webapp_audit_php2shell() {
     print_warn "$(i18n 'webapp.php2shell')"
 }
 
-# Missing entries in disable_functions, matched as comma-separated TOKENS.
-# A substring match reports `popen` as disabled whenever `proc_open` is in
-# the list, masking the real exposure.
+# PHP_DANGEROUS_FUNCTIONS missing from disable_functions value $1, matched as
+# comma-separated TOKENS. A substring match reports `popen` as disabled whenever
+# `proc_open` is in the list, masking the real exposure.
 _webapp_php_disable_functions() {
-    local disabled=$(_webapp_get_php_config "disable_functions")
+    local disabled="$1" func
     local not_disabled=()
 
     for func in "${PHP_DANGEROUS_FUNCTIONS[@]}"; do
@@ -883,32 +962,96 @@ _webapp_php_disable_functions() {
         fi
     done
 
-    printf '%s\n' "${not_disabled[@]}"
+    (( ${#not_disabled[@]} == 0 )) || printf '%s\n' "${not_disabled[@]}"
 }
 
-# Check session security
+# Session settings SAPI $1 leaves off, one finding line each.
 _webapp_php_session_security() {
     local issues=()
-
-    # session.cookie_httponly
-    local httponly=$(_webapp_get_php_config "session.cookie_httponly")
-    if ! _webapp_php_is_true "$httponly"; then
+    if ! _webapp_php_is_true "$(_webapp_php_conf "$1" session.cookie_httponly)"; then
         issues+=("$(i18n 'webapp.f_php_not_enabled' "key=session.cookie_httponly")")
     fi
-
-    # session.cookie_secure
-    local secure=$(_webapp_get_php_config "session.cookie_secure")
-    if ! _webapp_php_is_true "$secure"; then
+    if ! _webapp_php_is_true "$(_webapp_php_conf "$1" session.cookie_secure)"; then
         issues+=("$(i18n 'webapp.f_php_cookie_secure')")
     fi
-
-    # session.use_strict_mode
-    local strict=$(_webapp_get_php_config "session.use_strict_mode")
-    if ! _webapp_php_is_true "$strict"; then
+    if ! _webapp_php_is_true "$(_webapp_php_conf "$1" session.use_strict_mode)"; then
         issues+=("$(i18n 'webapp.f_php_not_enabled' "key=session.use_strict_mode")")
     fi
+    (( ${#issues[@]} == 0 )) || printf '%s\n' "${issues[@]}"
+}
 
-    printf '%s\n' "${issues[@]}"
+# The php.ini checks, each SAPI judged on its own settings and named in the finding
+# ("<php.ini> (<sapi>): ..."); a title counts the distinct items across SAPIs.
+_webapp_audit_php() {
+    local label line joined
+    local -a items=() sec=() funcs=() session=() basedir=()
+    local -A sec_n=() funcs_n=() session_n=()
+    for label in ${WEBAPP_PHP_SAPIS[@]+"${WEBAPP_PHP_SAPIS[@]}"}; do
+        items=()
+        _webapp_php_is_true "$(_webapp_php_conf "$label" expose_php)" && items+=("expose_php=On")
+        _webapp_php_displays_errors "$(_webapp_php_conf "$label" display_errors)" && items+=("display_errors=On")
+        _webapp_php_is_true "$(_webapp_php_conf "$label" allow_url_include)" \
+            && items+=("allow_url_include=On $(i18n 'webapp.f_dangerous')")
+        if (( ${#items[@]} )); then
+            for line in "${items[@]}"; do sec_n[$line]=1; done
+            printf -v joined '%s, ' "${items[@]}"
+            sec+=("$label: ${joined%, }")
+        fi
+
+        mapfile -t items < <(_webapp_php_disable_functions "$(_webapp_php_conf "$label" disable_functions)")
+        if (( ${#items[@]} )); then
+            for line in "${items[@]}"; do funcs_n[$line]=1; done
+            printf -v joined '%s, ' "${items[@]}"
+            funcs+=("$label: ${joined%, }")
+        fi
+
+        mapfile -t items < <(_webapp_php_session_security "$label")
+        if (( ${#items[@]} )); then
+            for line in "${items[@]}"; do session_n[$line]=1; done
+            printf -v joined '%s, ' "${items[@]}"
+            session+=("$label: ${joined%, }")
+        fi
+
+        [[ -n "$(_webapp_php_conf "$label" open_basedir)" ]] || basedir+=("$label")
+    done
+
+    if (( ${#sec[@]} )); then
+        printf -v joined '%s; ' "${sec[@]}"
+        check_emit "webapp.php_security_issues" medium failed \
+            title="$(i18n 'webapp.php_security_issues'): ${#sec_n[@]}" \
+            desc="${joined%; }" \
+            suggestion="$(i18n 'webapp.fix_php_settings')"
+    fi
+    # Any one left enabled is a finding: the list holds only functions a site can lose.
+    if (( ${#funcs[@]} )); then
+        printf -v joined '%s; ' "${funcs[@]}"
+        check_emit "webapp.php_dangerous_functions" medium failed \
+            title="$(i18n 'webapp.dangerous_functions'): ${#funcs_n[@]}" \
+            desc="${joined%; }" \
+            suggestion="$(i18n 'webapp.disable_functions')"
+    fi
+    if (( ${#session[@]} )); then
+        printf -v joined '%s; ' "${session[@]}"
+        check_emit "webapp.php_session_security" low failed \
+            title="$(i18n 'webapp.session_security'): ${#session_n[@]}" \
+            desc="${joined%; }" \
+            suggestion="$(i18n 'webapp.fix_session_settings')"
+    fi
+    if (( ${#basedir[@]} )); then
+        printf -v joined '%s; ' "${basedir[@]}"
+        check_emit "webapp.php_open_basedir" low failed \
+            title="$(i18n 'webapp.open_basedir_not_set')" \
+            desc="$(i18n 'webapp.php_open_basedir_desc' "sapis=${joined%; }")" \
+            suggestion="$(i18n 'webapp.set_open_basedir')"
+    fi
+    # Not measured, so not scored: no setting of these is judged on PHP's defaults.
+    if (( ${#WEBAPP_PHP_UNREAD[@]} )); then
+        printf -v joined '%s; ' "${WEBAPP_PHP_UNREAD[@]}"
+        check_emit "webapp.php_config_unreadable" info failed \
+            title="$(i18n 'webapp.php_config_unreadable')" \
+            desc="$(i18n 'webapp.php_config_unreadable_desc' "sapis=${joined%; }")" \
+            suggestion="$(i18n 'webapp.php_config_unreadable_fix')"
+    fi
 }
 
 # --- SSL/TLS Security Check Functions ---
@@ -993,8 +1136,8 @@ _webapp_ssl_cert_expiry() {
 # --- Sensitive File Exposure Check Functions ---
 
 # The web roots that exist, one per line, each directory once: WEB_ROOTS with its
-# globs expanded, then every absolute nginx root/alias (one holding a variable names
-# no directory; a relative one is under nginx's prefix, not our working directory).
+# globs expanded, every absolute nginx root/alias (one holding a variable names no
+# directory; a relative one is under nginx's prefix), then Apache's DocumentRoots.
 _webapp_web_roots() {
     local pattern root
     {
@@ -1006,6 +1149,7 @@ _webapp_web_roots() {
             nginx_statements <<<"$NGINX_DUMP" | awk -F'\t' '
                 ($3 == "root" || $3 == "alias") && $4 ~ /^\// { print $4 }'
         fi
+        _webapp_apache_docroots
     } | while IFS= read -r root; do
         if [[ -d "$root" ]]; then printf '%s\n' "$root"; fi
     done | _webapp_unique_real
@@ -1403,65 +1547,8 @@ webapp_audit() {
     # === PHP Security ===
     if _webapp_php_installed; then
         print_item "$(i18n 'webapp.checking_php')"
-
-        local php_issues=()
-
-        # 12. expose_php
-        local expose=$(_webapp_php_expose)
-        if _webapp_php_is_true "$expose"; then
-            php_issues+=("expose_php=On")
-        fi
-
-        # 13. display_errors
-        local display=$(_webapp_php_display_errors)
-        if _webapp_php_is_true "$display"; then
-            php_issues+=("display_errors=On")
-        fi
-
-        # 14. allow_url_include
-        local url_include=$(_webapp_php_allow_url_include)
-        if _webapp_php_is_true "$url_include"; then
-            php_issues+=("allow_url_include=On $(i18n 'webapp.f_dangerous')")
-        fi
-
-        if [[ ${#php_issues[@]} -gt 0 ]]; then
-            check_emit "webapp.php_security_issues" medium failed \
-                title="$(i18n 'webapp.php_security_issues'): ${#php_issues[@]}" \
-                desc="$(printf '%s, ' "${php_issues[@]}" | sed 's/, $//')" \
-                suggestion="$(i18n 'webapp.fix_php_settings')"
-        fi
-
-        # 15. Dangerous functions not disabled
-        local not_disabled=$(_webapp_php_disable_functions)
-        local not_disabled_count=$(count_lines "$not_disabled")
-
-        if [[ -n "$not_disabled" && "$not_disabled_count" -gt 3 ]]; then
-            check_emit "webapp.php_dangerous_functions" medium failed \
-                title="$(i18n 'webapp.dangerous_functions'): $not_disabled_count" \
-                desc="$(echo "$not_disabled" | head -5 | tr '\n' ', ' | sed 's/,$//')" \
-                suggestion="$(i18n 'webapp.disable_functions')"
-        fi
-
-        # 16. Session security
-        local session_issues=$(_webapp_php_session_security)
-        local session_count=$(count_lines "$session_issues")
-
-        if [[ -n "$session_issues" && "$session_count" -gt 0 ]]; then
-            check_emit "webapp.php_session_security" low failed \
-                title="$(i18n 'webapp.session_security'): $session_count" \
-                desc="$(echo "$session_issues" | tr '\n' '; ' | sed 's/;$//')" \
-                suggestion="$(i18n 'webapp.fix_session_settings')"
-        fi
-
-        # 17. open_basedir
-        local basedir=$(_webapp_php_open_basedir)
-        if [[ "$basedir" == "none" || -z "$basedir" ]]; then
-            check_emit "webapp.php_open_basedir" low failed \
-                title="$(i18n 'webapp.open_basedir_not_set')" \
-                desc="$(i18n 'webapp.php_open_basedir_desc')" \
-                suggestion="$(i18n 'webapp.set_open_basedir')"
-        fi
-
+        _webapp_php_load
+        _webapp_audit_php
         _webapp_audit_php2shell
     fi
 

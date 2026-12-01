@@ -136,35 +136,102 @@ SH
 
 # ---- the metadata service ----------------------------------------------
 
-# A DigitalOcean droplet: tier2, one user-data GET, no token dance. The
-# firewall step, which runs only outside a container, reads empty rulesets.
-_droplet() {
-    VPSSEC_CLOUD_PROVIDER=digitalocean
-    VPSSEC_CLOUD_TIER=tier2
+# A host on cloud $1 (tier $2, tier2 by default). The firewall step, which runs
+# only outside a container, reads empty rulesets.
+_vendor() {
+    VPSSEC_CLOUD_PROVIDER="$1"
+    VPSSEC_CLOUD_TIER="${2:-tier2}"
     _vpssec_stub iptables-save 0
     _vpssec_stub ip6tables-save 0
     _vpssec_stub nft 0
+    : > "$BATS_TEST_TMPDIR/routes"
+    _metadata_service
 }
 
-# The metadata service answers user-data with the bytes of file $1, or with a
-# 404 page when $1 is empty: curl -f turns that into rc 22 and no output.
-_user_data() {
-    _vpssec_stub_script curl <<SH
-f=0
-for a in "\$@"; do [[ "\$a" != --* && "\$a" == -*f* ]] && f=1; done
-case "\$*" in
-    *metadata/v1/user-data*)
-        if [[ -n "$1" ]]; then cat "$1"; exit 0; fi
-        (( f )) && exit 22
-        echo '<html><head><title>404 Not Found</title></head></html>'
-        exit 0 ;;
-esac
+_droplet() {
+    _vendor digitalocean
+}
+
+# The metadata service answers what _route lists, the first route matching
+# wins, and a URL no route matches gets no answer at all (curl exit 7). It
+# answers as curl reports: -w appends the status, -f turns >= 400 into exit 22.
+_metadata_service() {
+    {
+        printf 'routes=%q\n' "$BATS_TEST_TMPDIR/routes"
+        cat <<'SH'
+method=GET fail=0 w=0 url="" hdrs=""
+while (( $# )); do
+    case "$1" in
+        -X) method="$2"; shift ;;
+        -H) hdrs+="$2"$'\n'; shift ;;
+        -w) w=1; shift ;;
+        -o|--max-time|--connect-timeout|-m|--local-port|--noproxy) shift ;;
+        --*|-q) ;;
+        -*) [[ "$1" == *f* ]] && fail=1 ;;
+        *) url="$1" ;;
+    esac
+    shift
+done
+while IFS='|' read -r m sub st body need; do
+    [[ "$m" == "$method" && "$url" == *"$sub"* ]] || continue
+    [[ -z "$need" || "$hdrs" == *"$need"* ]] || continue
+    if (( fail && st >= 400 )); then exit 22; fi
+    [[ -n "$body" ]] && cat "$body"
+    (( w )) && printf '%s' "$st"
+    exit 0
+done < "$routes"
+(( w )) && printf 000
 exit 7
 SH
+    } | _vpssec_stub_script curl
+}
+
+# A route: method $1, a URL containing $2 answers status $3 with the bytes of
+# file $4 (none when empty), and only to a request carrying header $5.
+_route() {
+    printf '%s|%s|%s|%s|%s\n' "$1" "$2" "$3" "${4:-}" "${5:-}" >> "$BATS_TEST_TMPDIR/routes"
+}
+
+# The metadata service answers user-data with the bytes of file $1, or 404
+# when $1 is empty.
+_user_data() {
+    if [[ -n "$1" ]]; then
+        _route GET metadata/v1/user-data 200 "$1"
+    else
+        printf '<html><head><title>404 Not Found</title></head></html>\n' > "$BATS_TEST_TMPDIR/404"
+        _route GET metadata/v1/user-data 404 "$BATS_TEST_TMPDIR/404"
+    fi
 }
 
 _github_token() {
     printf 'ghp_%s' "$(printf 'a%.0s' {1..36})"
+}
+
+# User-data that leaks a token, in file $BATS_TEST_TMPDIR/ud; base64 too in ud.b64.
+_leaky_user_data() {
+    printf '#!/bin/sh\nexport GITHUB_TOKEN=%s\n' "$(_github_token)" > "$BATS_TEST_TMPDIR/ud"
+    base64 -w0 < "$BATS_TEST_TMPDIR/ud" > "$BATS_TEST_TMPDIR/ud.b64"
+}
+
+# A file holding $1.
+_file() {
+    printf '%b' "$1" > "$BATS_TEST_TMPDIR/$2"
+    printf '%s' "$BATS_TEST_TMPDIR/$2"
+}
+
+# One user-data verdict: leaked, none (no user-data check at all), or
+# unasked (not scanned, because the service did not hand it over).
+_verdict() {
+    _cloud_audit_imds >/dev/null
+    local got
+    got=$(_emitted | grep 'cloud.user_data' || true)
+    case "$1" in
+        leaked) [ "$got" = 'cloud.user_data_leaked_secrets failed' ] ;;
+        none)   [ -z "$got" ] ;;
+        unasked)
+            [ "$got" = 'cloud.user_data_not_scanned failed' ]
+            [ "$(_field cloud.user_data_not_scanned desc)" = "$(i18n cloud.user_data_not_fetched_desc)" ] ;;
+    esac
 }
 
 @test "user-data: plain text without credentials is scanned clean" {
@@ -215,7 +282,179 @@ _github_token() {
     _cloud_audit_imds >/dev/null 2>"$BATS_TEST_TMPDIR/err"
     _emitted | grep -qx 'cloud.user_data_not_scanned failed'
     _vpssec_refute grep -q 'cloud.user_data_clean' <<<"$(_emitted)"
+    [ "$(_field cloud.user_data_not_scanned desc)" = "$(i18n cloud.user_data_not_scanned_desc)" ]
     [ ! -s "$BATS_TEST_TMPDIR/err" ]
+}
+
+@test "user-data: base64 a vendor garbled is not called clean, and says nothing on stderr" {
+    _vendor oracle tier1
+    _route GET opc/v2/instance/metadata/user_data 200 "$(_file 'not*base64!' garbled)" 'Authorization: Bearer Oracle'
+    _cloud_audit_imds >/dev/null 2>"$BATS_TEST_TMPDIR/err"
+    _emitted | grep -qx 'cloud.user_data_not_scanned failed'
+    [ "$(_field cloud.user_data_not_scanned desc)" = "$(i18n cloud.user_data_not_scanned_desc)" ]
+    [ ! -s "$BATS_TEST_TMPDIR/err" ]
+}
+
+# ---- user-data, vendor by vendor ---------------------------------------
+# Each vendor three ways: user-data that leaks a token, none set, and a
+# service that would not hand it over. Only the last is "not scanned".
+
+@test "user-data azure: userData, base64 behind the Metadata header, is scanned" {
+    _vendor azure tier1
+    _leaky_user_data
+    _route GET 'compute/userData?api-version=' 200 "$BATS_TEST_TMPDIR/ud.b64" 'Metadata: true'
+    _route GET 'compute/userData?api-version=' 400
+    _verdict leaked
+}
+
+@test "user-data azure: an empty userData is none" {
+    _vendor azure tier1
+    _route GET 'compute/userData?api-version=' 200 '' 'Metadata: true'
+    _verdict none
+}
+
+@test "user-data azure: no answer is not scanned" {
+    _vendor azure tier1
+    _verdict unasked
+}
+
+# Linode answers only with a token from PUT /v1/token, and 401 without one.
+_linode_token() {
+    _route PUT 169.254.169.254/v1/token 200 "$(_file tok tok)" 'Metadata-Token-Expiry-Seconds: '
+}
+
+@test "user-data linode: the token is fetched and the base64 body decoded" {
+    _vendor linode
+    _leaky_user_data
+    _linode_token
+    _route GET 169.254.169.254/v1/user-data 200 "$BATS_TEST_TMPDIR/ud.b64" 'Metadata-Token: tok'
+    _route GET 169.254.169.254/v1/user-data 401
+    _verdict leaked
+}
+
+@test "user-data linode: an empty answer is none" {
+    _vendor linode
+    _linode_token
+    _route GET 169.254.169.254/v1/user-data 200 '' 'Metadata-Token: tok'
+    _verdict none
+}
+
+@test "user-data linode: no token is not scanned" {
+    _vendor linode
+    _route PUT 169.254.169.254/v1/token 403
+    _route GET 169.254.169.254/v1/user-data 401
+    _verdict unasked
+}
+
+# Scaleway's /user_data lists the keys; cloud-init's content is a path of its own.
+@test "user-data scaleway: cloud-init's key is scanned, not the key list" {
+    _vendor scaleway
+    _leaky_user_data
+    _route GET 169.254.42.42/user_data/cloud-init 200 "$BATS_TEST_TMPDIR/ud"
+    _route GET 169.254.42.42/user_data 200 "$(_file 'USER_DATA=1\nUSER_DATA_0=cloud-init\n' keys)"
+    _verdict leaked
+}
+
+@test "user-data scaleway: no cloud-init key is none, not a clean scan of the list" {
+    _vendor scaleway
+    _route GET 169.254.42.42/user_data/cloud-init 404
+    _route GET 169.254.42.42/user_data 200 "$(_file 'USER_DATA=0\n' keys)"
+    _verdict none
+}
+
+@test "user-data scaleway: a refusal is not scanned" {
+    _vendor scaleway
+    _route GET 169.254.42.42/user_data 403
+    _verdict unasked
+}
+
+# Hardened mode refuses a request without a token with 403.
+@test "user-data alibaba: hardened mode is asked with a token" {
+    _vendor alibaba tier1
+    _leaky_user_data
+    _route PUT 100.100.100.200/latest/api/token 200 "$(_file tok tok)" 'X-aliyun-ecs-metadata-token-ttl-seconds: '
+    _route GET 100.100.100.200/latest/user-data 200 "$BATS_TEST_TMPDIR/ud" 'X-aliyun-ecs-metadata-token: tok'
+    _route GET 100.100.100.200/latest/user-data 403
+    _verdict leaked
+}
+
+@test "user-data alibaba: a 404 is none" {
+    _vendor alibaba tier1
+    _route PUT 100.100.100.200/latest/api/token 200 "$(_file tok tok)"
+    _route GET 100.100.100.200/latest/user-data 404
+    _verdict none
+}
+
+@test "user-data alibaba: a 403 without a token is not scanned" {
+    _vendor alibaba tier1
+    _route GET 100.100.100.200/latest/user-data 403
+    _verdict unasked
+}
+
+# Vultr answers /v1/user-data with 403 when there is none; its user-data is the
+# "user-data" key of /v1.json, which cloud-init asks with this header.
+@test "user-data vultr: the user-data key of /v1.json is scanned" {
+    _vendor vultr
+    jq -n --arg ud "$(printf '#!/bin/sh\nexport GITHUB_TOKEN=%s' "$(_github_token)")" \
+        '{hostname: "vultr-guest", "user-data": $ud}' > "$BATS_TEST_TMPDIR/v1.json"
+    _route GET 169.254.169.254/v1.json 200 "$BATS_TEST_TMPDIR/v1.json" 'Metadata-Token: cloudinit'
+    _route GET 169.254.169.254/v1/user-data 403
+    _verdict leaked
+}
+
+@test "user-data vultr: /v1.json without the key is none" {
+    _vendor vultr
+    _route GET 169.254.169.254/v1.json 200 "$(_file '{"hostname":"vultr-guest","region":{}}' v1.json)"
+    _route GET 169.254.169.254/v1/user-data 403
+    _verdict none
+}
+
+@test "user-data vultr: /v1.json unavailable is not scanned" {
+    _vendor vultr
+    _route GET 169.254.169.254/v1.json 503
+    _route GET 169.254.169.254/v1/user-data 403
+    _verdict unasked
+}
+
+# EC2 with IMDSv2 required: a GET without the session token gets 401.
+@test "user-data aws: a 404 under a token is none, and not asked again without it" {
+    _vendor aws tier1
+    _route PUT 169.254.169.254/latest/api/token 200 "$(_file tok tok)"
+    _route GET 169.254.169.254/latest/user-data 404 '' 'X-aws-ec2-metadata-token: tok'
+    _route GET 169.254.169.254/latest/user-data 401
+    _verdict none
+}
+
+@test "user-data aws: no token where IMDSv2 is required is not scanned" {
+    _vendor aws tier1
+    _route GET 169.254.169.254/latest/user-data 401
+    _verdict unasked
+}
+
+# ---- no proxy between this host and its metadata service ----------------
+
+# Every curl a metadata request runs: -q first, so ~/.curlrc is skipped, and
+# --noproxy '*', so no proxy variable sends it to another host.
+_all_imds_calls_bypass_proxies() {
+    local calls
+    calls=$(_vpssec_stub_calls | grep '^curl ' || true)
+    [ "$(grep -c . <<<"$calls")" -ge "$1" ]
+    _vpssec_refute grep -v '^curl -q --noproxy \* ' <<<"$calls"
+}
+
+@test "imds: every metadata request skips ~/.curlrc and every proxy" {
+    local p
+    _vendor aws tier1
+    # Tokens issued, then refused: both the token and the token-free paths run.
+    for p in aws alibaba azure gcp digitalocean hetzner vultr linode tencent huawei oracle scaleway; do
+        VPSSEC_CLOUD_PROVIDER=$p
+        : > "$BATS_TEST_TMPDIR/routes"
+        _route PUT / 200 "$(_file tok tok)"
+        _cloud_audit_imds >/dev/null
+        : > "$BATS_TEST_TMPDIR/routes"
+        _cloud_audit_imds >/dev/null
+    done
+    _all_imds_calls_bypass_proxies 30
 }
 
 # ---- the host firewall's view of the metadata service ------------------

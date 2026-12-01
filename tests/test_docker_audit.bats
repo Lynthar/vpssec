@@ -37,6 +37,7 @@ case "\$*" in
     *ServerVersion*) echo "29.1.3" ;;
     *LiveRestoreEnabled*) echo true ;;
     *SecurityOptions*) echo '["name=no-new-privileges"]' ;;
+    "network ls"*) printf 'bridge\nhost\nnone\n' ;;
     "network inspect bridge"*) echo false ;;
     *) echo "" ;;
 esac
@@ -107,7 +108,12 @@ SH
 
 @test "podman-docker: daemon settings are not reported as off, and no daemon fix is offered" {
     _podman_shim
-    docker_audit >/dev/null
+    VPSSEC_QUIET_SCAN=0
+    run docker_audit
+    # Not even said to be checked, and nothing asked of podman that it cannot answer.
+    [[ "$output" != *"$(i18n docker.check_userns_remap)"* ]]
+    [[ "$output" != *"$(i18n docker.check_default_bridge_icc)"* ]]
+    _vpssec_refute grep -q 'docker.query_incomplete' <<<"$(_emitted)"
 
     _emitted | grep -qx 'docker.podman_daemon_not_checked failed'
     [ "${CHECK_SCORE_CATEGORY[docker.podman_daemon_not_checked]}" = "info" ]
@@ -172,6 +178,7 @@ case "\$1 \${2:-}" in
             *LiveRestoreEnabled*) echo true ;;
             *SecurityOptions*) echo '["name=no-new-privileges"]' ;;
         esac ;;
+    "network ls") printf 'bridge\nhost\nnone\n' ;;
     "network inspect") echo false ;;
 esac
 exit 0
@@ -336,6 +343,43 @@ SH
     _vpssec_refute grep -q '^docker.userns_' <<<"$(_emitted)"
 }
 
+# Every check vpssec scores from the daemon's answers: none may pass, nor fail, on
+# an answer docker never gave. The socket's mode comes from stat and stays.
+_DOCKER_ANSWERED_IDS='^docker\.(no_|memory_limits_set|daemon_secure|userns_|default_bridge_icc_|no_new_privileges_|[a-z_]*root_containers)'
+
+@test "a docker call that fails at once after docker info answered withholds every verdict" {
+    # dockerd restarting mid-audit: docker ps is refused, no timeout involved.
+    _vpssec_stub_script docker <<'SH'
+case "$*" in
+    "info"|"--version") exit 0 ;;
+    ps*) echo "Cannot connect to the Docker daemon at unix:///var/run/docker.sock" >&2; exit 1 ;;
+esac
+exit 0
+SH
+    docker_audit >/dev/null
+    _vpssec_refute grep -qE "$_DOCKER_ANSWERED_IDS" <<<"$(_emitted)"
+    [ "$(_field docker.query_incomplete status)" = "failed" ]
+    [[ " ${VPSSEC_MODULES_FAILED[*]} " == *" docker "* ]]
+    grep -q 'docker ps failed (exit 1)' "$VPSSEC_LOGS/vpssec.log"
+}
+
+@test "a container docker cannot inspect is not counted as running as root" {
+    # It went away between docker ps and docker inspect: its user is no answer.
+    _vpssec_stub_script docker <<'SH'
+case "$*" in
+    "info"|"--version") exit 0 ;;
+    "ps -q") printf 'c1\nc2\n' ;;
+    "inspect c2 --format {{.State.Pid}} {{.Config.User}}") echo "Error: No such object: c2" >&2; exit 1 ;;
+    "inspect c1 --format {{.State.Pid}} {{.Config.User}}") echo "0 1000" ;;
+    "inspect c"[12]) echo '[{"HostConfig": {"Privileged": false}}]' ;;
+esac
+exit 0
+SH
+    docker_audit >/dev/null
+    _vpssec_refute grep -q 'root_containers' <<<"$(_emitted)"
+    [ "$(_field docker.query_incomplete status)" = "failed" ]
+}
+
 @test "a docker audit that never timed out is complete" {
     _docker_with_ports ''
     docker_audit >/dev/null
@@ -344,9 +388,9 @@ SH
     _emitted | grep -qx 'docker.no_privileged passed'
 }
 
-@test "a stall recorded by an earlier run does not skip this run's docker calls" {
+@test "a failure recorded by an earlier run does not skip this run's docker calls" {
     _docker_with_ports ''
-    : > "$DOCKER_STALL_MARK"
+    : > "$DOCKER_QUERY_FAILED_MARK"
     docker_audit >/dev/null
     _emitted | grep -qx 'docker.no_privileged passed'
     _vpssec_refute grep -q 'docker.daemon_unreachable' <<<"$(_emitted)"
@@ -364,11 +408,12 @@ SH
 # ---- ICC on the default bridge ----------------------------------------------
 
 # Docker 29.9's answers about docker0: enable_icc $1 and $2 running containers
-# on it ("fail" for a daemon that cannot say).
+# on it ("fail" for a query that fails).
 _docker_bridge() {
     _vpssec_stub_script docker <<SH
 case "\$*" in
-    *enable_icc*) echo "$1" ;;
+    "network ls"*) printf 'bridge\\nhost\\nnone\\n' ;;
+    *enable_icc*) [[ "$1" == fail ]] && exit 1; echo "$1" ;;
     *"len .Containers"*) [[ "$2" == fail ]] && exit 1; echo "$2" ;;
 esac
 exit 0
@@ -383,15 +428,34 @@ SH
     [ "${CHECK_SCORE_CATEGORY[docker.default_bridge_icc_unused]}" = "info" ]
 }
 
-@test "icc: on, with containers on docker0 or a count the daemon cannot give, is scored" {
+@test "icc: on, with containers on docker0, is scored" {
     _docker_bridge true 2
     _docker_audit_default_bridge_icc >/dev/null
     [ "$(_emitted)" = "docker.default_bridge_icc_enabled failed" ]
+}
 
-    state_init
-    _docker_bridge true fail
+@test "icc: a setting or a count docker fails to give is no verdict, and the failure is recorded" {
+    local answers
+    for answers in "true fail" "fail 2"; do
+        state_init
+        rm -f "$DOCKER_QUERY_FAILED_MARK"
+        # shellcheck disable=SC2086
+        _docker_bridge $answers
+        _docker_audit_default_bridge_icc >/dev/null
+        [ -z "$(_emitted)" ] || { echo "$answers: $(_emitted)"; return 1; }
+        _docker_query_failed
+    done
+}
+
+@test "icc: with no default bridge (--bridge=none) there is nothing to judge, and nothing failed" {
+    _vpssec_stub_script docker <<'SH'
+[[ "$*" == "network ls"* ]] && printf 'host\nnone\n'
+[[ "$*" == "network inspect bridge"* ]] && { echo "Error response from daemon: network bridge not found" >&2; exit 1; }
+exit 0
+SH
     _docker_audit_default_bridge_icc >/dev/null
-    [ "$(_emitted)" = "docker.default_bridge_icc_enabled failed" ]
+    [ -z "$(_emitted)" ]
+    _vpssec_refute _docker_query_failed
 }
 
 @test "icc: off is one passed check" {
@@ -412,6 +476,7 @@ case "\$*" in
     *ServerVersion*) echo "29.8.0" ;;
     *LiveRestoreEnabled*) echo false ;;
     *SecurityOptions*) echo '["name=apparmor,profile=default","name=seccomp,profile=builtin","name=cgroupns"]' ;;
+    "network ls"*) printf 'bridge\nhost\nnone\n' ;;
     *enable_icc*) echo true ;;
     *"len .Containers"*) echo 0 ;;
     *) echo "" ;;

@@ -376,7 +376,15 @@ ufw_audit() {
             print_ok "$(i18n 'ufw.firewall_active' "type=iptables")"
             return
             ;;
-        none)
+        none|partial)
+            # Rules that drop only some packets are no firewall: said, and the findings
+            # of a host without one follow.
+            if [[ "$active_fw" == partial ]]; then
+                check_emit "ufw.firewall_unknown" low failed \
+                    title="$(i18n 'ufw.firewall_partial')" \
+                    desc="$(i18n 'ufw.firewall_partial_desc')"
+                print_severity "low" "$(i18n 'ufw.firewall_partial')"
+            fi
             # One fact, one finding, carried by the id whose fix resolves it:
             # ufw.disabled when UFW is installed (below), ufw.not_installed on
             # Debian/Ubuntu, else ufw.no_firewall, with no UFW fix to offer.
@@ -427,9 +435,8 @@ ufw_audit() {
         print_item "$(i18n 'ufw.check_permissive_rules')"
         _ufw_audit_permissive_rules
 
-        # IPv6 consistency: IPV6=no in /etc/default/ufw + host has global
-        # v6 = v6 packets bypass UFW entirely. Only meaningful when UFW
-        # is the active firewall.
+        # IPv6 consistency: with IPV6 not on in /etc/default/ufw, does ufw drop all of
+        # a host's global IPv6, or let it bypass every rule?
         print_item "$(i18n 'ufw.check_ipv6_consistency')"
         _ufw_audit_ipv6_consistency
     fi
@@ -491,14 +498,19 @@ _ufw_audit_ipv6_consistency() {
         return
     fi
 
-    # IPV6=no — check whether the host actually has v6 connectivity.
-    if _host_has_global_ipv6; then
+    # IPV6 off: ufw dropped all IPv6 where ip6tables worked when it started, else filters none.
+    if ! _host_has_global_ipv6; then
+        check_emit "ufw.ipv6_no_traffic" info passed
+    elif fw_ufw_ipv6_dropped now; then
+        check_emit "ufw.ipv6_dropped" low failed \
+            desc="$(i18n 'ufw.ipv6_dropped_desc')" \
+            suggestion="$(i18n 'ufw.fix_ipv6_dropped')"
+        print_severity "low" "$(i18n 'ufw.ipv6_dropped')"
+    else
         check_emit "ufw.ipv6_bypass" medium failed \
             desc="$(i18n 'ufw.ipv6_bypass_desc')" \
             suggestion="$(i18n 'ufw.fix_enable_ipv6')"
         print_severity "medium" "$(i18n 'ufw.ipv6_bypass')"
-    else
-        check_emit "ufw.ipv6_no_traffic" info passed
     fi
 }
 
@@ -652,7 +664,7 @@ _ufw_unadmitted_listeners() {
     local fam proto port addr proc pid key kind
     for fam in $(_ufw_families); do
         while IFS=$'\t' read -r proto port addr proc pid; do
-            [[ "${proto%6}/$port" == udp/68 || "${proto%6}/$port" == udp/546 ]] && continue
+            _net_dhcp_client_port "$proto" "$port" && continue
             [[ "$proc" == docker-proxy ]] && continue
             key="$proto"$'\t'"$port"$'\t'"$addr"$'\t'"$proc"
             [[ -n "${on[$key]:-}" ]] || keys+=("$key")
@@ -717,6 +729,13 @@ _ufw_fix_enable() {
     local -a undo=()
     local plan
 
+    # With IPV6 off, enabled ufw drops all IPv6, and neither the SSH rules nor the rescue
+    # rule reach it (ufw refuses an IPv6 source): a session over IPv6 would be cut.
+    if [[ "$current_ip" == *:* ]] && ! fw_ufw_ipv6_on; then
+        print_error "$(i18n 'ufw.ipv6_session_refused' "ip=$current_ip")"
+        return 1
+    fi
+
     # Every sshd port this session is not shown to be let in on, in each family no rule
     # opens it to anywhere: enabling default-deny without it locks the operator out.
     # Any failure MUST abort before the firewall comes up.
@@ -758,6 +777,10 @@ _ufw_fix_enable() {
 
     _ufw_say_ssh_opened "$plan"
     _ufw_say_cut_off "$cut_off" "$cut_rc"
+    # Every IPv6 service and session is cut too, the rules above reaching IPv4 alone.
+    if ! fw_ufw_ipv6_on && fw_ufw_ipv6_dropped && _host_has_global_ipv6; then
+        tty_warn "$(i18n 'ufw.ipv6_dropped_on_enable')"
+    fi
 
     if ! confirm_critical "$(i18n 'ufw.confirm_ufw_enable')"; then
         _ufw_run_undo "${undo[@]}"

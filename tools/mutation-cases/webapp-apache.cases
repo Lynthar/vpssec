@@ -16,3 +16,30 @@ run_case "trace/default-off" 1 \
 run_case "signature/never-read" 1 \
     '    v=$(_webapp_apache_directive ServerSignature)' \
     '    v=$(_webapp_apache_directive ServerSignatureX)'
+
+# Unset read as on: every RHEL httpd, which sets none, reported again.
+run_case "signature/unset-read-as-on" 1 \
+    '    echo "${v:-off}"' \
+    '    echo "${v:-default}"'
+
+# ---- DocumentRoots walked for sensitive files --------------------------------
+
+run_case "docroot/apache-roots-unwalked" 1 \
+    '        _webapp_apache_docroots' \
+    '        :'
+
+run_case "docroot/removed-apache-read" 1 \
+    '    _webapp_apache_installed || return 0' \
+    '    :'
+
+run_case "docroot/sites-enabled-unread" 1 \
+    '        for f in "$APACHE_SITES_ENABLED"/*.conf; do' \
+    '        for f in; do'
+
+run_case "docroot/directive-case-sensitive" 1 \
+    "        LC_ALL=C awk 'tolower(\$1) == \"documentroot\" {" \
+    "        LC_ALL=C awk '\$1 == \"DocumentRoot\" {"
+
+run_case "docroot/quotes-kept" 1 \
+    '            if (v ~ /^".*"$/) v = substr(v, 2, length(v) - 2)' \
+    '            if (0) v = substr(v, 2, length(v) - 2)'

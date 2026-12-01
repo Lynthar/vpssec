@@ -12,8 +12,9 @@ setup() {
     # shellcheck source=/dev/null
     source "$(_vpssec_repo_root)/modules/webapp.sh"
     VPSSEC_PKG_MGR=apt
-    _UPLOAD_PROGRESS=""
-    _webapp_get_php_config() { [[ "$1" == session.upload_progress.enabled ]] && echo "$_UPLOAD_PROGRESS"; }
+    # One FPM read, as _webapp_php_load leaves it.
+    WEBAPP_PHP_SAPIS=("/etc/php/8.3/fpm/php.ini (FPM)")
+    WEBAPP_PHP_CONF["/etc/php/8.3/fpm/php.ini (FPM)|session.upload_progress.enabled"]=On
     file_package_verified() { echo php8.3-fpm; }
 }
 
@@ -37,6 +38,15 @@ SH
     run _webapp_php_bins
     [[ "$output" == *"$(_vpssec_stub_dir)/php"$'\n'* ]]
     [[ "$output" == *"$(_vpssec_stub_dir)/php-fpm"* ]]
+}
+
+@test "php-fpm is a candidate on a host without the CLI, read as the audit reads it" {
+    # Through < <(...) under errexit, where a failed probe ends the list.
+    _vpssec_stub_script php-fpm <<<'exit 0'
+    _vpssec_absent_command php
+    local bin found=""
+    while IFS= read -r bin; do found+=" $bin"; done < <(_webapp_php_bins)
+    [[ "$found " == *" $(_vpssec_stub_dir)/php-fpm "* ]]
 }
 
 @test "versions: every release before its branch's fix is affected, the fix and later are not" {
@@ -73,15 +83,22 @@ SH
     [[ "$(_desc webapp.php2shell)" == *"8.1.2-1ubuntu2.22 (no official fix on this branch)"* ]]
 }
 
-@test "the stopgap reads on when unset, PHP's default, and off when set to 0" {
+@test "the stopgap names the SAPIs it is on in, is off when off in all, and unread with none read" {
     _fpm_reports 8.4.20
+    WEBAPP_PHP_SAPIS+=("/etc/php/8.3/apache2/php.ini (mod_php)")
+    WEBAPP_PHP_CONF["/etc/php/8.3/apache2/php.ini (mod_php)|session.upload_progress.enabled"]=0
     _webapp_audit_php2shell
-    [[ "$(_desc webapp.php2shell)" == *"the known path: on, PHP's default."* ]]
+    [[ "$(_desc webapp.php2shell)" == *"the known path: on in /etc/php/8.3/fpm/php.ini (FPM)."* ]]
 
     state_init
-    _UPLOAD_PROGRESS=0
+    WEBAPP_PHP_CONF["/etc/php/8.3/fpm/php.ini (FPM)|session.upload_progress.enabled"]=Off
     _webapp_audit_php2shell
     [[ "$(_desc webapp.php2shell)" == *"the known path: off."* ]]
+
+    state_init
+    WEBAPP_PHP_SAPIS=()
+    _webapp_audit_php2shell
+    [[ "$(_desc webapp.php2shell)" == *"the known path: not read, no PHP that serves web requests reported its settings."* ]]
 }
 
 @test "without a distribution changelog the version number is the answer" {

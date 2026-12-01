@@ -38,14 +38,18 @@ declare -ga NET_PUBLIC_PORTS_OK=(
     80      # HTTP
     443     # HTTPS
     53      # DNS (when host runs a resolver)
-    68      # DHCP client (bootpc) — udp/68 on 0.0.0.0 is the DHCP client on
-            # virtually every cloud image using isc-dhcp/dhcpcd; flagging it as
-            # a "non-standard public listener" was a scored false positive.
 )
 
 # --- Helpers ---
 
 _net_have_ss() { command -v ss >/dev/null 2>&1; }
+
+# A DHCP client's socket, udp/68 or DHCPv6's udp/546: $1 the protocol as ss or netstat (udp6)
+# prints it, $2 the port. It takes the replies to a lease the host asked for, which ufw's
+# before.rules admit; not a service, though bound to every address.
+_net_dhcp_client_port() {
+    [[ "${1%6}/$2" == udp/68 || "${1%6}/$2" == udp/546 ]]
+}
 
 # Emit TSV: proto, family, ip, port, process, pid per listening socket; fails
 # when no tool could list them, which is not "nothing listens". Prefers
@@ -158,19 +162,31 @@ _net_specific_addr_is_public() {
     return 1
 }
 
+# On a cloud that NATs a public address 1:1 to the instance's private one (tier1), that private
+# address: the source the default route leaves from (192.0.2.1 is TEST-NET, routed by default).
+# Nothing elsewhere, or when no route answers.
+_net_nat_public_addr() {
+    [[ "$(vpssec_cloud_tier)" == tier1 ]] || return 0
+    [[ "$(ip -4 -o route get 192.0.2.1 2>/dev/null)" =~ [[:space:]]src[[:space:]]+([0-9.]+) ]] \
+        && echo "${BASH_REMATCH[1]}"
+    return 0
+}
+
 # Listeners reachable from off-host from _net_list_listeners rows on stdin, deduplicated
 # (ss lists a dual-stack bind per family), a TSV row each: proto, port, address ("*" for
 # a wildcard bind), process, pid (both empty when unknown).
 _net_public_listeners() {
     local -A seen=()
-    local proto family ip port proc pid addr key
+    local proto family ip port proc pid addr key nat
+    nat=$(_net_nat_public_addr)
     while IFS=$'\t' read -r proto family ip port proc pid; do
         [[ -n "$port" ]] || continue
         case "$(_net_classify_addr "$family" "$ip")" in
             wildcard) addr="*" ;;
             specific)
-                # A service on the VPS's own public IP is as exposed as a wildcard.
-                _net_specific_addr_is_public "$family" "$ip" || continue
+                # A service on the VPS's own public IP, or on the private one a cloud NATs
+                # it to, is as exposed as a wildcard.
+                [[ -n "$nat" && "$ip" == "$nat" ]] || _net_specific_addr_is_public "$family" "$ip" || continue
                 addr="$ip"
                 ;;
             *) continue ;;
@@ -180,6 +196,13 @@ _net_public_listeners() {
         seen[$key]=1
         printf '%s\t%s\t%s\t%s\t%s\n' "$proto" "$port" "$addr" "$proc" "$pid"
     done
+}
+
+# The sentence a finding's desc gains when its list $1 (labels, each followed by a space) names
+# a service bound to $2, the address a cloud NATs (from _net_nat_public_addr).
+_net_nat_note() {
+    [[ -n "$2" && "$1" == *"@$2 "* ]] && printf ' %s' "$(i18n 'networking.nat_address_note' "addr=$2")"
+    return 0
 }
 
 # A public listener as findings name it: proto/port, @address unless the bind
@@ -215,15 +238,15 @@ _net_udp_in_ephemeral() {
     (( $2 >= ${3% *} && $2 <= ${3#* } ))
 }
 
-# Interfaces in promiscuous mode, excluding loopback and the virtual/bridge/
-# container families, for which it is the normal mode; fails when `ip` cannot
-# list links. veth pairs render as "vethXXXX@ifN": the @peer suffix is stripped.
+# Interfaces in promiscuous mode by the kernel's count (a packet socket raises `promiscuity` and
+# sets no PROMISC flag; the flag alone where ip prints no count), excluding loopback, bridge ports
+# and the bridge/virtual/container families, for which it is the normal mode; fails when `ip` does.
 _net_promiscuous_interfaces() {
     local links
-    links=$(ip -o link show 2>/dev/null) || return 1
-    awk -F': ' '/PROMISC/{print $2}' <<<"$links" \
+    links=$(ip -d -o link show 2>/dev/null) || return 1
+    awk -F': ' '/ promiscuity [1-9]|[<,]PROMISC[,>]/ && !/ bridge_slave / {print $2}' <<<"$links" \
         | awk '{sub(/@.*/, "", $1); print $1}' \
-        | grep -vE '^(lo|docker[0-9]*|br-[0-9a-f]+|veth[0-9a-z]*|virbr[0-9]*(-nic)?|cni[0-9]*|flannel\.[0-9]+|kube-[a-z0-9-]+)$' \
+        | grep -vE '^(lo|br[0-9]+|vmbr[0-9]+|lxdbr[0-9]+|docker[0-9]*|br-[0-9a-f]+|veth[0-9a-z]*|virbr[0-9]*(-nic)?|cni[0-9]*|flannel\.[0-9]+|kube-[a-z0-9-]+)$' \
         || true
 }
 
@@ -263,8 +286,9 @@ _net_audit_listeners() {
     done <<< "$listeners"
 
     local ssh_ports=" $(get_ssh_ports | tr '\n' ' ')"
-    local ephemeral
+    local ephemeral nat
     ephemeral=$(_net_ephemeral_range) || ephemeral=""
+    nat=$(_net_nat_public_addr)
     local dangerous=()  # known-bad ports on a public address
     local exposed=()    # any other non-whitelisted port/proc on one
     local outbound=()   # UDP in the ephemeral range: listed, never scored
@@ -273,6 +297,7 @@ _net_audit_listeners() {
         # A port sshd listens on is SSH, wherever ssh.sh approved moving it.
         # Never by process name: any local user can set one, `sshd` included.
         [[ "$proto" == tcp* && "$ssh_ports" == *" $port "* ]] && continue
+        _net_dhcp_client_port "$proto" "$port" && continue
 
         label=$(_net_listener_label "$proto" "$port" "$addr" "$proc")
         if _net_port_in "$port" "${NET_DANGEROUS_PUBLIC_PORTS[@]}"; then
@@ -288,7 +313,7 @@ _net_audit_listeners() {
         local list; list=$(printf '%s ' "${dangerous[@]}")
         check_emit "networking.exposed_dangerous_ports" high failed \
             title="$(i18n 'networking.exposed_dangerous_ports' "count=${#dangerous[@]}")" \
-            desc="$(i18n 'networking.exposed_dangerous_ports_desc' "list=${list% }")" \
+            desc="$(i18n 'networking.exposed_dangerous_ports_desc' "list=${list% }")$(_net_nat_note "$list" "$nat")" \
             suggestion="$(i18n 'networking.exposed_dangerous_ports_suggestion')"
         print_severity "high" "$(i18n 'networking.exposed_dangerous_ports' "count=${#dangerous[@]}")"
     fi
@@ -297,7 +322,7 @@ _net_audit_listeners() {
         local list; list=$(printf '%s ' "${exposed[@]}")
         check_emit "networking.public_listeners_present" medium failed \
             title="$(i18n 'networking.public_listeners_present' "count=${#exposed[@]}")" \
-            desc="$(i18n 'networking.public_listeners_present_desc' "list=${list% }")" \
+            desc="$(i18n 'networking.public_listeners_present_desc' "list=${list% }")$(_net_nat_note "$list" "$nat")" \
             suggestion="$(i18n 'networking.public_listeners_present_suggestion')"
         print_severity "medium" "$(i18n 'networking.public_listeners_present' "count=${#exposed[@]}")"
     fi

@@ -12,6 +12,8 @@ TZ_LOCALE_GEN="/etc/locale.gen"
 TZ_DEFAULT_LOCALE="/etc/default/locale"
 TZ_LOCALE_CONF="/etc/locale.conf"
 TZ_ADJTIME="/etc/adjtime"
+# systemd-timesyncd touches this on every successful synchronisation.
+TZ_TIMESYNC_SYNCED="/run/systemd/timesync/synchronized"
 
 # --- Timezone Audit ---
 
@@ -120,9 +122,9 @@ _timezone_unit_active() {
     esac
 }
 
-# Echoes "<status> <service>". status: synced, active (running, sync not
-# asked: openntpd, or timesyncd without timedated), active_not_synced, none
-# when no NTP daemon runs, or unqueryable when systemctl could not say.
+# Echoes "<status> <service>". status: synced, active_not_synced, active
+# (running, sync not asked: openntpd), sync_unknown (running, its sync state
+# unreadable), none when no NTP daemon runs, or unqueryable when systemctl could not say.
 _timezone_ntp_state() {
     # The daemon is whichever unit runs. timedated's NTP=yes means "some unit
     # in ntp-units.d runs", chrony's included, so it never names the daemon.
@@ -141,26 +143,38 @@ _timezone_ntp_state() {
         return 0
     fi
 
-    local synced tracking
+    local synced tracking peers
     case "$service" in
         systemd-timesyncd)
+            # timedated needs D-Bus; without it, the file timesyncd touches decides.
             synced=$(timedatectl show --property=NTPSynchronized --value 2>/dev/null) || synced=""
             case "$synced" in
                 yes) echo "synced $service" ;;
                 no)  echo "active_not_synced $service" ;;
-                *)   echo "active $service" ;;
+                *)   if [[ -e "$TZ_TIMESYNC_SYNCED" ]]; then echo "synced $service"
+                     else echo "sync_unknown $service"; fi ;;
             esac ;;
         chrony|chronyd)
-            # Unit active but chronyc unqueryable: the daemon IS running, so
-            # never read that as disabled.
-            tracking=$(chronyc tracking 2>/dev/null) || tracking=""
-            if grep -qiE 'Leap status[[:space:]]*:[[:space:]]*Normal' <<<"$tracking"; then
+            # Unit active but chronyc unqueryable: the daemon IS running, and
+            # whether it is synchronised went unasked.
+            if ! tracking=$(chronyc tracking 2>/dev/null) || ! grep -qi 'Leap status' <<<"$tracking"; then
+                echo "sync_unknown chrony"
+            elif grep -qiE 'Leap status[[:space:]]*:[[:space:]]*(Normal|Insert|Delete)' <<<"$tracking"; then
                 echo "synced chrony"
             else
                 echo "active_not_synced chrony"
             fi ;;
         ntpsec|ntp|ntpd)
-            if ntpq -n -p &>/dev/null; then echo "synced ntpd"; else echo "active_not_synced ntpd"; fi ;;
+            # ntpq exits 0 whatever the peers' state. Its peer table answered when
+            # the header names refid; a * (or o, PPS) tally marks the system peer.
+            peers=$(ntpq -pn 2>/dev/null) || peers=""
+            if ! grep -q 'refid' <<<"$peers"; then
+                echo "sync_unknown ntpd"
+            elif grep -q '^[*o]' <<<"$peers"; then
+                echo "synced ntpd"
+            else
+                echo "active_not_synced ntpd"
+            fi ;;
         openntpd)
             echo "active openntpd" ;;
     esac
@@ -188,10 +202,12 @@ _timezone_check_ntp() {
             desc="$(i18n 'timezone.ntp_not_synced_desc' "service=$ntp_service")" \
             suggestion="$(i18n 'timezone.fix_check_ntp')"
         print_warn "$(i18n 'timezone.ntp_not_synced')"
-    elif [[ "$ntp_status" == "unqueryable" ]]; then
+    elif [[ "$ntp_status" == "unqueryable" || "$ntp_status" == "sync_unknown" ]]; then
         # Not a "no": nothing could be asked, so no score and no fix.
+        local why='timezone.ntp_state_unknown_desc'
+        [[ "$ntp_status" == "sync_unknown" ]] && why='timezone.ntp_sync_unknown_desc'
         check_emit "timezone.ntp_state_unknown" low failed \
-            desc="$(i18n 'timezone.ntp_state_unknown_desc')"
+            desc="$(i18n "$why" "service=$ntp_service")"
         print_warn "$(i18n 'timezone.ntp_state_unknown')"
     else
         check_emit "timezone.ntp_disabled" low failed \

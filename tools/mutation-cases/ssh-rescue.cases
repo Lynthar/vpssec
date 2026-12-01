@@ -11,6 +11,11 @@ run_case "ssh-rescue/unknown-silent" 1 \
     "            tty_warn \"\$(i18n 'ssh.rescue_fw_unknown' \"port=\$SSH_RESCUE_PORT\")\"" \
     '            :'
 
+# Rules that drop only some packets fall to the branch that calls them an active firewall.
+run_case "ssh-rescue/partial-called-active" 1 \
+    '        partial)' \
+    '        partial-unmatched)'
+
 run_case "ssh-rescue/cloud-hint-never-shown" 1 \
     '            _ssh_rescue_cloud_hint' \
     '            :'

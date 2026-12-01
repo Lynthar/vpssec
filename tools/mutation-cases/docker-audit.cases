@@ -79,22 +79,32 @@ run_case "caps/suggestion-is-description" 1 \
 
 # Unbounded, a daemon that never answers holds the whole audit.
 run_case "probe/no-timeout" 1 \
-    '    timeout "$DOCKER_PROBE_TIMEOUT" docker "$@" || rc=$?' \
-    '    docker "$@" || rc=$?'
+    '        timeout "$DOCKER_PROBE_TIMEOUT" docker "$@" || rc=$?' \
+    '        docker "$@" || rc=$?'
 
 # Without timeout(1) a host with a running daemon reads as unreachable.
 run_case "probe/no-timeout-tool-unreachable" 1 \
-    '    check_command timeout || { docker "$@"; return; }' \
-    '    check_command timeout || return 1'
+    '        docker "$@" || rc=$?' \
+    '        rc=1'
 
 # Bounded but not short-circuited, a daemon that hangs mid-audit costs the
 # timeout once per container and per check.
 run_case "stall/not-short-circuited" 1 \
-    '    [[ -e "$DOCKER_STALL_MARK" ]] && return 124' \
+    '    [[ -e "$DOCKER_QUERY_FAILED_MARK" ]] && return 124' \
     '    :'
 
 run_case "stall/not-marked" 1 \
-    '        : > "$DOCKER_STALL_MARK"' \
+    '    : > "$DOCKER_QUERY_FAILED_MARK"' \
+    '    :'
+
+# Only a timeout recorded: a call refused at once reads as "none" and passes.
+run_case "fail/only-timeout-marked" 1 \
+    '    (( rc == 0 )) && return 0' \
+    '    (( rc != 124 )) && return "$rc"'
+
+# The log names a refusal as a timeout, or not at all.
+run_case "fail/log-says-timeout" 1 \
+    '        log_warn "docker $1 failed (exit $rc); later docker calls are skipped"' \
     '        :'
 
 # A stall that is not reported leaves the audit complete on half the answers.
@@ -108,20 +118,25 @@ run_case "stall/no-finding" 1 \
 
 # Occurrence 2 is the privileged check's; 1 is the published-ports one.
 run_case "stall/ports-passed-anyway" 1 \
-    '    elif ! _docker_stalled; then' \
+    '    elif ! _docker_query_failed; then' \
     '    else'
 
 run_case "stall/privileged-passed-anyway" 2 \
-    '    elif ! _docker_stalled; then' \
+    '    elif ! _docker_query_failed; then' \
     '    else'
 
 run_case "stall/memory-passed-anyway" 9 \
-    '    elif ! _docker_stalled; then' \
+    '    elif ! _docker_query_failed; then' \
     '    else'
 
 # A mark left over from the previous run fails every docker call at once.
 run_case "stall/stale-mark-kept" 1 \
-    '    rm -f "$DOCKER_STALL_MARK"' \
+    '    rm -f "$DOCKER_QUERY_FAILED_MARK"' \
+    '    :'
+
+# After a failed query the daemon settings come from daemon.json alone.
+run_case "fail/daemon-settings-from-config" 1 \
+    '    _docker_query_failed && return' \
     '    :'
 
 # The env-secret sample joined without its separator, or not cut at five.
@@ -135,17 +150,31 @@ run_case "env/sample-not-capped" 1 \
 
 # docker info is userns's only source: after a stall, grep matching nothing is no answer.
 run_case "userns/stall-reads-as-off" 6 \
-    '    elif ! _docker_stalled; then' \
+    '    elif ! _docker_query_failed; then' \
     '    else'
 
 # ICC on docker0 is info only while no running container is attached to it.
 run_case "icc/empty-bridge-scored" 1 \
-    "    if [[ \"\$(_docker network inspect bridge --format '{{len .Containers}}' 2>/dev/null)\" == 0 ]]; then" \
+    '    if [[ "$attached" == 0 ]]; then' \
     '    if false; then'
 
 run_case "icc/any-bridge-unscored" 1 \
-    "    if [[ \"\$(_docker network inspect bridge --format '{{len .Containers}}' 2>/dev/null)\" == 0 ]]; then" \
+    '    if [[ "$attached" == 0 ]]; then' \
     '    if true; then'
+
+# A setting or a count docker failed to give read as "on" and scored.
+run_case "icc/unjudged-read-as-on" 1 \
+    '    (( rc == 2 )) && return 0' \
+    '    :'
+
+run_case "icc/failed-count-scored" 1 \
+    "    attached=\$(_docker network inspect bridge --format '{{len .Containers}}' 2>/dev/null) || return 0" \
+    "    attached=\$(_docker network inspect bridge --format '{{len .Containers}}' 2>/dev/null)"
+
+# Under --bridge=none docker0 does not exist: inspecting it fails the audit for nothing.
+run_case "icc/missing-bridge-inspected" 1 \
+    '    grep -qx bridge <<<"$nets" || return 2' \
+    '    :'
 
 # The docker snap's dockerd reads its own daemon.json and runs as snap.docker.dockerd, so
 # the daemon.json fixes change nothing there and the suggestions must name its file.

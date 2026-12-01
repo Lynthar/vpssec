@@ -359,9 +359,9 @@ _nginx_gated_run() {
     _vpssec_stub httpd 0
 
     run webapp_audit
-    [[ "$(_check_field webapp.apache_server_signature suggestion)" == *" $APACHE_CONF_ALT"* ]]
-    [ "$(_check_field webapp.apache_server_signature suggestion)" = \
-        "$(i18n 'webapp.set_signature_off' "conf=$APACHE_CONF_ALT")" ]
+    [[ "$(_check_field webapp.apache_server_tokens suggestion)" == *" $APACHE_CONF_ALT"* ]]
+    [ "$(_check_field webapp.apache_server_tokens suggestion)" = \
+        "$(i18n 'webapp.set_tokens_prod' "conf=$APACHE_CONF_ALT")" ]
 
     # An included file read later overrides the main one, so it is the one
     # to edit; a directive set nowhere goes in the main file.
@@ -372,8 +372,8 @@ _nginx_gated_run() {
     run webapp_audit
     [ "$(_check_field webapp.apache_server_tokens suggestion)" = \
         "$(i18n 'webapp.set_tokens_prod' "conf=$APACHE_CONF_DIRS/security.conf")" ]
-    [ "$(_check_field webapp.apache_server_signature suggestion)" = \
-        "$(i18n 'webapp.set_signature_off' "conf=$APACHE_CONF_ALT")" ]
+    [ "$(_check_field webapp.apache_trace_enabled suggestion)" = \
+        "$(i18n 'webapp.disable_trace' "conf=$APACHE_CONF_ALT")" ]
 }
 
 # ==============================================================================

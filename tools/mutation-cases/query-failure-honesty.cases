@@ -30,6 +30,28 @@ run_case "update/stale-limit-off-by-one" 1 \
     '        elif (( age > UPDATE_INDEX_STALE_DAYS )); then' \
     '        elif (( age >= UPDATE_INDEX_STALE_DAYS )); then'
 
+# A host whose sources carry no security suite: the pass comes back, the note
+# goes, a failed query passes, or the question reaches a host it does not fit.
+run_case "update/no-source-still-passes" 1 \
+    '        elif (( src == 1 )); then' \
+    '        elif false; then'
+
+run_case "update/no-source-unreported" 1 \
+    '    if (( src == 1 )); then' \
+    '    if false; then'
+
+run_case "update/source-failure-passes" 1 \
+    '        elif (( src == 2 )); then' \
+    '        elif false; then'
+
+run_case "update/source-asked-off-apt" 1 \
+    '    if [[ "$VPSSEC_PKG_MGR" == apt && -n "$age" ]]; then' \
+    '    if [[ -n "$age" ]]; then'
+
+run_case "update/source-asked-without-index" 1 \
+    '    if [[ "$VPSSEC_PKG_MGR" == apt && -n "$age" ]]; then' \
+    '    if [[ "$VPSSEC_PKG_MGR" == apt ]]; then'
+
 # The suggestion names this host's refresh command, never all three managers'.
 run_case "update/refresh-hint-not-asked" 1 \
     '    if cmd=$(pkg_refresh_hint); then' \

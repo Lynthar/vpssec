@@ -118,3 +118,20 @@ _provider() {
     _dmi "product_uuid=EC2E1E2B-0000-4000-8000-000000000000"
     [ "$(_provider)" = "aws" ]
 }
+
+@test "detection's metadata requests skip ~/.curlrc and every proxy" {
+    # -q first, or curl reads ~/.curlrc anyway; --noproxy '*' over every proxy
+    # variable. Nothing answering walks every probe, EC2 the token path too.
+    _dmi "sys_vendor=QEMU" "product_name=Standard PC (i440FX + PIIX, 1996)"
+    _metadata ""
+    [ "$(_provider)" = "unknown" ]
+    _metadata ec2
+    [ "$(_provider)" = "aws" ]
+    _metadata nova
+    [ "$(_provider)" = "unknown" ]
+
+    local calls
+    calls=$(_vpssec_stub_calls | grep '^curl ' || true)
+    [ "$(grep -c . <<<"$calls")" -ge 25 ]
+    _vpssec_refute grep -v '^curl -q --noproxy \* ' <<<"$calls"
+}

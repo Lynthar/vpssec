@@ -39,6 +39,13 @@ vpssec_cloud_tier() {
     echo "$VPSSEC_CLOUD_TIER"
 }
 
+# curl for every metadata-service request. -q (curl honours it only as the first
+# argument) skips ~/.curlrc and --noproxy '*' every proxy variable: a proxy would
+# fetch the metadata of the host it runs on, not of this one.
+cloud_imds_curl() {
+    curl -q --noproxy '*' "$@"
+}
+
 # Map an EC2-compatible IMDS payload — a placement/region string or an
 # instance-id — onto a provider name. Pure: no network, no globals, so the
 # disambiguation rules below are directly regression-testable.
@@ -232,28 +239,28 @@ _detect_cloud_provider() {
     if [[ "$provider" == "unknown" ]]; then
         # Tencent serves its own metadata name AND mirrors an EC2-compatible
         # service at the shared IP, so the specific name is tried first.
-        if curl -fs --connect-timeout 1 -m 2 \
+        if cloud_imds_curl -fs --connect-timeout 1 -m 2 \
             http://metadata.tencentyun.com/latest/meta-data/ >/dev/null 2>&1; then
             provider="tencent"
         # Alibaba IMDS at its dedicated 100.100.100.200.
-        elif curl -fs --connect-timeout 1 -m 2 \
+        elif cloud_imds_curl -fs --connect-timeout 1 -m 2 \
             http://100.100.100.200/latest/meta-data/ >/dev/null 2>&1; then
             provider="alibaba"
         # Oracle Cloud (OCI) IMDS — distinct path /opc/v2/instance/.
-        elif curl -fs --connect-timeout 1 -m 2 \
+        elif cloud_imds_curl -fs --connect-timeout 1 -m 2 \
             -H "Authorization: Bearer Oracle" \
             http://169.254.169.254/opc/v2/instance/ >/dev/null 2>&1; then
             provider="oracle"
         # Hetzner Cloud IMDS — distinct path /hetzner/v1/metadata.
-        elif curl -fs --connect-timeout 1 -m 2 \
+        elif cloud_imds_curl -fs --connect-timeout 1 -m 2 \
             http://169.254.169.254/hetzner/v1/metadata/ >/dev/null 2>&1; then
             provider="hetzner"
         # DigitalOcean IMDS — distinct path /metadata/v1/.
-        elif curl -fs --connect-timeout 1 -m 2 \
+        elif cloud_imds_curl -fs --connect-timeout 1 -m 2 \
             http://169.254.169.254/metadata/v1/id >/dev/null 2>&1; then
             provider="digitalocean"
         # Vultr IMDS — distinct path /v1.json.
-        elif curl -fs --connect-timeout 1 -m 2 \
+        elif cloud_imds_curl -fs --connect-timeout 1 -m 2 \
             http://169.254.169.254/v1.json >/dev/null 2>&1; then
             provider="vultr"
         fi
@@ -267,17 +274,17 @@ _detect_cloud_provider() {
 
         # IMDSv2 token-required path (AWS/Tencent both support this).
         local _aws_token
-        _aws_token=$(curl -fs -X PUT --connect-timeout 1 -m 2 \
+        _aws_token=$(cloud_imds_curl -fs -X PUT --connect-timeout 1 -m 2 \
             -H "X-aws-ec2-metadata-token-ttl-seconds: 60" \
             http://169.254.169.254/latest/api/token 2>/dev/null) || true
         if [[ -n "$_aws_token" ]]; then
-            _imds_body=$(curl -fs --connect-timeout 1 -m 2 \
+            _imds_body=$(cloud_imds_curl -fs --connect-timeout 1 -m 2 \
                 -H "X-aws-ec2-metadata-token: $_aws_token" \
                 http://169.254.169.254/latest/meta-data/placement/region 2>/dev/null) || true
             if [[ -z "$_imds_body" ]]; then
                 # Fallback to instance-id; AWS Nitro IDs start with "i-"
                 # (Tencent uses "ins-").
-                _imds_body=$(curl -fs --connect-timeout 1 -m 2 \
+                _imds_body=$(cloud_imds_curl -fs --connect-timeout 1 -m 2 \
                     -H "X-aws-ec2-metadata-token: $_aws_token" \
                     http://169.254.169.254/latest/meta-data/instance-id 2>/dev/null) || true
             fi
@@ -286,10 +293,10 @@ _detect_cloud_provider() {
         # IMDSv1 fallback (rare on AWS post-2024; common on Tencent /
         # several local cloud appliances).
         if [[ -z "$_imds_body" ]]; then
-            _imds_body=$(curl -fs --connect-timeout 1 -m 2 \
+            _imds_body=$(cloud_imds_curl -fs --connect-timeout 1 -m 2 \
                 http://169.254.169.254/latest/meta-data/placement/region 2>/dev/null) || true
             if [[ -z "$_imds_body" ]]; then
-                _imds_body=$(curl -fs --connect-timeout 1 -m 2 \
+                _imds_body=$(cloud_imds_curl -fs --connect-timeout 1 -m 2 \
                     http://169.254.169.254/latest/meta-data/instance-id 2>/dev/null) || true
             fi
         fi
@@ -297,17 +304,17 @@ _detect_cloud_provider() {
         if [[ -n "$_imds_body" ]]; then
             provider=$(_cloud_provider_from_imds "$_imds_body")
             # Nova serves i-%08x ids too; its own metadata tree tells it apart.
-            if [[ "$provider" == aws* ]] && curl -fs --connect-timeout 1 -m 2 \
+            if [[ "$provider" == aws* ]] && cloud_imds_curl -fs --connect-timeout 1 -m 2 \
                 http://169.254.169.254/openstack/latest/meta_data.json >/dev/null 2>&1; then
                 provider="unknown"
             fi
         else
             # Try Azure (header-required path) and GCP (header + path).
-            if curl -fs --connect-timeout 1 -m 2 -H "Metadata: true" \
+            if cloud_imds_curl -fs --connect-timeout 1 -m 2 -H "Metadata: true" \
                 "http://169.254.169.254/metadata/instance?api-version=2021-02-01" \
                 >/dev/null 2>&1; then
                 provider="azure"
-            elif curl -fs --connect-timeout 1 -m 2 \
+            elif cloud_imds_curl -fs --connect-timeout 1 -m 2 \
                 -H "Metadata-Flavor: Google" \
                 http://169.254.169.254/computeMetadata/v1/ >/dev/null 2>&1; then
                 provider="gcp"

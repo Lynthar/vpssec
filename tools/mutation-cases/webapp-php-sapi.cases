@@ -1,0 +1,75 @@
+# Mutation cases: tests/test_webapp_php_sapi.bats against modules/webapp.sh.
+# mutate-suite: modules/webapp.sh tests/test_webapp_php_sapi.bats
+#
+# Each PHP SAPI judged on what PHP reports for it; one it reports nothing for is named.
+
+run_case "sapi/fpm-never-asked" 1 \
+    '        [[ "${bin##*/}" == php-fpm* && -x "$bin" ]] || continue' \
+    '        continue'
+
+# The CLI's own php.ini read for mod_php, the defect this table replaced.
+run_case "sapi/mod-php-reads-cli-ini" 1 \
+    '        ini="$PHP_ETC_DIR/$v/apache2/php.ini"' \
+    '        ini="$PHP_ETC_DIR/$v/cli/php.ini"'
+
+run_case "sapi/mod-php-conf-d-ignored" 1 \
+    '        printf '"'"'mod_php\t%s\t%s\t%s\n'"'"' "$ini" "${ini%/*}/conf.d" "$(command_path "php$v" || echo -)"' \
+    '        printf '"'"'mod_php\t%s\t%s\t%s\n'"'"' "$ini" "/nonexistent" "$(command_path "php$v" || echo -)"'
+
+run_case "sapi/absent-shared-ini-asked" 1 \
+    '        [[ -f "$ini" ]] || continue' \
+    '        :'
+
+run_case "sapi/only-binaries-count" 1 \
+    '    [[ -n "$(_webapp_php_bins)" || -n "$(_webapp_php_sapis)" ]]' \
+    '    [[ -n "$(_webapp_php_bins)" ]]'
+
+# Output from something that is not PHP judged as though PHP had said it.
+run_case "info/any-output-accepted" 1 \
+    '        END { exit !("expose_php" in seen) }'"'" \
+    '        END { exit 0 }'"'"
+
+run_case "info/no-value-kept" 1 \
+    '        NF >= 2 && !($1 in seen) { seen[$1] = 1; print $1 "\t" ($2 == "no value" ? "" : $2) }' \
+    '        NF >= 2 && !($1 in seen) { seen[$1] = 1; print $1 "\t" $2 }'
+
+run_case "load/shared-ini-judged-twice" 1 \
+    '        [[ -z "${loaded[$ini]:-}" ]] || continue' \
+    '        :'
+
+run_case "load/unloaded-ini-unnamed" 1 \
+    '            [[ "$ini" == /* ]] || ini="$conf_dir/php.ini"' \
+    '            :'
+
+run_case "load/rhel-pool-dir-missed" 1 \
+    '            [[ -d "$pools" ]] || pools="$conf_dir/php-fpm.d"' \
+    '            :'
+
+run_case "load/pool-override-ignored" 1 \
+    '                [[ -z "$pooled" ]] || value="$pooled"' \
+    '                :'
+
+run_case "judge/stdout-not-on" 1 \
+    '    _webapp_php_is_true "$1" || [[ "${1,,}" == stdout ]]' \
+    '    _webapp_php_is_true "$1"'
+
+run_case "judge/unset-basedir-passes" 1 \
+    '        [[ -n "$(_webapp_php_conf "$label" open_basedir)" ]] || basedir+=("$label")' \
+    '        :'
+
+run_case "judge/unread-unsaid" 1 \
+    '    if (( ${#WEBAPP_PHP_UNREAD[@]} )); then' \
+    '    if false; then'
+
+# The old criterion: a count of functions left, so padding the list passed.
+run_case "functions/count-threshold-back" 1 \
+    '            funcs+=("$label: ${joined%, }")' \
+    '            (( ${#items[@]} > 3 )) && funcs+=("$label: ${joined%, }")'
+
+run_case "functions/eval-listed-again" 1 \
+    '    "phpinfo"' \
+    '    "phpinfo" "eval"'
+
+run_case "functions/title-counts-sapis" 1 \
+    '            title="$(i18n '"'"'webapp.dangerous_functions'"'"'): ${#funcs_n[@]}" \' \
+    '            title="$(i18n '"'"'webapp.dangerous_functions'"'"'): ${#funcs[@]}" \'

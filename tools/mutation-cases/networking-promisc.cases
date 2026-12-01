@@ -1,0 +1,24 @@
+# Mutation cases: tests/test_networking_promisc.bats against modules/networking.sh.
+# mutate-suite: modules/networking.sh tests/test_networking_promisc.bats
+#
+# Promiscuity by the kernel's count; the stubbed ip answers `-d -o link show` from a real capture.
+
+run_case "promisc/count-unread" 1 \
+    '    links=$(ip -d -o link show 2>/dev/null) || return 1' \
+    '    links=$(ip -o link show 2>/dev/null) || return 1'
+
+run_case "promisc/flag-alone" 1 \
+    "    awk -F': ' '/ promiscuity [1-9]|[<,]PROMISC[,>]/ && !/ bridge_slave / {print \$2}' <<<\"\$links\" \\" \
+    "    awk -F': ' '/[<,]PROMISC[,>]/ && !/ bridge_slave / {print \$2}' <<<\"\$links\" \\"
+
+run_case "promisc/zero-counts" 1 \
+    "    awk -F': ' '/ promiscuity [1-9]|[<,]PROMISC[,>]/ && !/ bridge_slave / {print \$2}' <<<\"\$links\" \\" \
+    "    awk -F': ' '/ promiscuity [0-9]|[<,]PROMISC[,>]/ && !/ bridge_slave / {print \$2}' <<<\"\$links\" \\"
+
+run_case "promisc/bridge-ports-listed" 1 \
+    "    awk -F': ' '/ promiscuity [1-9]|[<,]PROMISC[,>]/ && !/ bridge_slave / {print \$2}' <<<\"\$links\" \\" \
+    "    awk -F': ' '/ promiscuity [1-9]|[<,]PROMISC[,>]/ {print \$2}' <<<\"\$links\" \\"
+
+run_case "promisc/bridges-listed" 1 \
+    "        | grep -vE '^(lo|br[0-9]+|vmbr[0-9]+|lxdbr[0-9]+|docker[0-9]*|br-[0-9a-f]+|veth[0-9a-z]*|virbr[0-9]*(-nic)?|cni[0-9]*|flannel\\.[0-9]+|kube-[a-z0-9-]+)\$' \\" \
+    "        | grep -vE '^(lo|docker[0-9]*|br-[0-9a-f]+|veth[0-9a-z]*|virbr[0-9]*(-nic)?|cni[0-9]*|flannel\\.[0-9]+|kube-[a-z0-9-]+)\$' \\"

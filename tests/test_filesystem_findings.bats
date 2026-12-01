@@ -297,6 +297,75 @@ _rhel_unowned() { VPSSEC_DISTRO_FAMILY=rhel; VPSSEC_PKG_MGR=dnf; _vpssec_stub rp
     [[ "$(_desc filesystem.suspicious_sgid)" == *"/usr/bin/screen"* ]]
 }
 
+# ---- names that must never carry an s bit, packaged or not -------------------------
+
+# Debian: a package owns every file a test plants, dpkg verifies no mode, and
+# dpkg-statoverride registers nothing.
+_debian_owned() {
+    VPSSEC_DISTRO_FAMILY=debian VPSSEC_PKG_MGR=apt
+    file_owned_by_package() { return 0; }
+    _vpssec_stub dpkg-statoverride 1
+}
+
+@test "a packaged shell, interpreter, editor or file tool with an SUID bit is reported" {
+    # chmod u+s on any of these is a root shell for every local user.
+    _debian_owned
+    _walk suid /usr/bin/find /usr/bin/bash /usr/bin/python3.12 /usr/bin/vim.basic \
+        /usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2 /usr/bin/passwd /usr/bin/fusermount3
+    _fs_audit_suid
+    [ "$(_check filesystem.suspicious_suid)" = "failed 5 suspicious SUID files found" ]
+    [ "$(_desc filesystem.suspicious_suid)" = "Files: /usr/bin/find /usr/bin/bash /usr/bin/python3.12 /usr/bin/vim.basic /usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2 " ]
+}
+
+@test "a packaged binary on the never list with an SGID bit is reported, the shipped ones are not" {
+    _debian_owned
+    _walk sgid /usr/bin/find /usr/bin/crontab /usr/sbin/unix_chkpwd /usr/bin/ssh-agent
+    _fs_audit_sgid
+    [ "$(_desc filesystem.suspicious_sgid)" = "Files: /usr/bin/find " ]
+}
+
+@test "an s bit dpkg-statoverride registers at the owner and mode on disk is honoured" {
+    _debian_owned
+    local d="$BATS_TEST_TMPDIR/bin" who
+    mkdir -p "$d"
+    : > "$d/find"; : > "$d/tee"; : > "$d/cp"
+    chmod 4755 "$d/find" "$d/tee" "$d/cp"
+    who="$(stat -c '%U %G' "$d/find")"
+    # find as it is on disk; tee registered without the bit; for cp only a glob matches.
+    _vpssec_stub_script dpkg-statoverride <<SH
+case "\$2" in
+    "$d/find") echo "$who 4755 $d/find" ;;
+    "$d/tee") echo "$who 0755 $d/tee" ;;
+    "$d/cp") echo "$who 4755 $d/cp-other" ;;
+    *) exit 1 ;;
+esac
+SH
+    _walk suid "$d/find" "$d/tee" "$d/cp"
+    _fs_audit_suid
+    [ "$(_desc filesystem.suspicious_suid)" = "Files: $d/tee $d/cp " ]
+}
+
+@test "rhel: a never-listed binary with an s bit is reported even where rpm sees no change" {
+    # rpm -V names a mode change only when it answers; the never list does not ask it.
+    VPSSEC_DISTRO_FAMILY=rhel VPSSEC_PKG_MGR=dnf
+    _vpssec_stub rpm 0 ''
+    _walk suid /usr/bin/find /usr/sbin/userhelper
+    _fs_audit_suid
+    [ "$(_desc filesystem.suspicious_suid)" = "Files: /usr/bin/find " ]
+}
+
+@test "no whitelisted SUID or SGID path is a name the never list holds" {
+    local fam p bad=""
+    for fam in debian rhel arch; do
+        VPSSEC_DISTRO_FAMILY=$fam
+        while IFS= read -r p; do
+            _fs_never_setid "$p" && bad+="[$fam] $p "
+        done < <(printf '%s\n' "${FS_SUID_WHITELIST[@]}" "${FS_SGID_WHITELIST[@]}"
+                 distro_suid_whitelist; distro_sgid_whitelist)
+    done
+    [ -z "$bad" ] || { echo "allowed and never at once: $bad"; false; }
+}
+
 # ---- names holding a newline or a backslash --------------------------------------
 
 @test "a SUID name with a newline is one finding, shown quoted" {

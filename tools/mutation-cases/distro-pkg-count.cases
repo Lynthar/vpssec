@@ -21,8 +21,55 @@ run_case "apt/new-packages-counted" 1 \
     "            n=\$(grep -c '^Inst ' <<<\"\$out\") || n=0"
 
 run_case "apt/new-packages-counted-security" 1 \
-    "            n=\$(grep -ciE '^Inst [^ ]* \\[.*\\(.*security' <<<\"\$out\") || n=0" \
-    "            n=\$(grep -ciE '^Inst .*\\(.*security' <<<\"\$out\") || n=0"
+    "    mapfile -t pkgs < <(awk '/^Inst [^ ]* \\[/ { print \$2 }' <<< \"\$1\")" \
+    "    mapfile -t pkgs < <(awk '/^Inst / { print \$2 }' <<< \"\$1\")"
+
+# Which versions count: only those newer than the installed one, from a security
+# suite by archive name or by Debian's label.
+run_case "apt/older-security-counted" 1 \
+    '            v = substr($0, 6); sub(/ -?[0-9]+$/, "", v); iscand = (v == cand); newer = above; next' \
+    '            v = substr($0, 6); sub(/ -?[0-9]+$/, "", v); iscand = (v == cand); newer = 1; next'
+
+run_case "apt/installed-row-not-marked" 1 \
+    '            if (substr($0, 1, 5) == " *** ") above = 0' \
+    '            above = above'
+
+run_case "apt/debian-security-label-ignored" 1 \
+    '        if [[ "$a" == *-security || "$l" == Debian-Security ]]; then' \
+    '        if [[ "$a" == *-security ]]; then'
+
+run_case "apt/security-archive-ignored" 1 \
+    '        if [[ "$a" == *-security || "$l" == Debian-Security ]]; then' \
+    '        if [[ "$l" == Debian-Security ]]; then'
+
+run_case "apt/no-upgrades-asks-anyway" 1 \
+    '    if (( ${#pkgs[@]} == 0 )); then' \
+    '    if false; then'
+
+run_case "apt/policy-failure-reads-count" 1 \
+    '    policy=$(LC_ALL=C apt-cache policy 2>/dev/null) || return 1' \
+    '    policy=$(LC_ALL=C apt-cache policy 2>/dev/null) || true'
+
+run_case "apt/versions-failure-reads-count" 1 \
+    '    versions=$(LC_ALL=C apt-cache policy "${pkgs[@]}" 2>/dev/null) || return 1' \
+    '    versions=$(LC_ALL=C apt-cache policy "${pkgs[@]}" 2>/dev/null) || true'
+
+# Whether a security suite is among the sources at all.
+run_case "source/found-reads-none" 1 \
+    '    [[ -z "$(_distro_apt_security_files "$policy")" ]] || return 0' \
+    '    :'
+
+run_case "source/unfetched-reads-none" 1 \
+    "        | awk -F \$'\\x1f' '\$1 != \"/var/lib/dpkg/status\" { n++ } END { exit !n }' || return 2" \
+    "        | awk -F \$'\\x1f' '\$1 != \"/var/lib/dpkg/status\" { n++ } END { exit !n }' || true"
+
+run_case "source/failed-query-answers" 1 \
+    '    policy=$(LC_ALL=C apt-cache policy 2>/dev/null) || return 2' \
+    '    policy=$(LC_ALL=C apt-cache policy 2>/dev/null) || true'
+
+run_case "source/asked-off-apt" 1 \
+    '    [[ "$VPSSEC_PKG_MGR" == apt ]] || return 2' \
+    '    :'
 
 run_case "dnf/logs-to-var-log" 1 \
     '    LC_ALL=C dnf -q -C --setopt=logdir="$logdir" "$@" || rc=$?' \
@@ -32,10 +79,23 @@ run_case "dnf/log-dir-left-behind" 1 \
     '    rm -rf "$logdir"' \
     '    :'
 
-# Only apt-daily's stamp is believed while it exists, ageing a host updated by hand.
-run_case "index-age/lists-ignored" 1 \
-    "                -o -name '*Release' -o -name '*Packages*' \\))" \
-    "                -o -name 'nomatch' \\))"
+# The index age: no index is no age, whatever a stamp says; a refresh is dated by
+# lists/partial and the stamps, never by a list file's publish time.
+run_case "index-age/stamp-without-index" 1 \
+    "                -o -name '*Packages*' \\) -print -quit 2>/dev/null)\" ]] || return 0" \
+    "                -o -name '*Packages*' \\) -print -quit 2>/dev/null)\" ]] || true"
+
+run_case "index-age/partial-ignored" 1 \
+    '                "$DISTRO_APT_LISTS/partial" -maxdepth 0)' \
+    '                -maxdepth 0)'
+
+run_case "index-age/daily-stamp-ignored" 1 \
+    '            mtime=$(_distro_newest_mtime find "$DISTRO_APT_STAMP" "$DISTRO_APT_DAILY_STAMP" \' \
+    '            mtime=$(_distro_newest_mtime find "$DISTRO_APT_STAMP" \'
+
+run_case "index-age/list-files-dated" 1 \
+    '            mtime=$(_distro_newest_mtime find "$DISTRO_APT_STAMP" "$DISTRO_APT_DAILY_STAMP" \' \
+    '            mtime=$(_distro_newest_mtime find "$DISTRO_APT_LISTS"/*Release "$DISTRO_APT_STAMP" "$DISTRO_APT_DAILY_STAMP" \'
 
 # The security count read from the same query as the total.
 run_case "dnf/security-filter-dropped" 1 \

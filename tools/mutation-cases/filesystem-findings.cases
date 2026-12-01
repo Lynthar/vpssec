@@ -107,3 +107,45 @@ run_case "walk/exemption-ignored" 1 \
 run_case "sgid/list-ignored" 1 \
     '        _fs_path_glob "$1" "$pattern" && return 0' \
     '        :'
+
+# ---- names that must never carry an s bit ------------------------------------------
+
+# Package ownership alone exempts a shell or file tool the s bit was added to.
+run_case "never/list-ignored" 1 \
+    '    if _fs_never_setid "$1"; then' \
+    '    if false; then'
+
+run_case "never/whole-path-matched" 1 \
+    '    local name="${1##*/}" pattern' \
+    '    local name="$1" pattern'
+
+# Quoted, the entries are literals: python3.12, vim.basic and ld-linux slip past.
+run_case "never/globs-literal" 1 \
+    '        [[ "$name" == $pattern ]] && return 0' \
+    '        [[ "$name" == "$pattern" ]] && return 0'
+
+run_case "suid/old-exemption" 1 \
+    '    _fs_pkg_setid_exempt "$path"' \
+    '    file_owned_by_package "$path" && ! _fs_pkg_mode_tampered "$path"'
+
+run_case "sgid/old-exemption" 1 \
+    '    _fs_pkg_setid_exempt "$1"' \
+    '    file_owned_by_package "$1" && ! _fs_pkg_mode_tampered "$1"'
+
+# Every other package-owned setid file stays exempt.
+run_case "pkg/ownership-exempts-nothing" 1 \
+    '    file_owned_by_package "$1" && ! _fs_pkg_mode_tampered "$1"' \
+    '    false'
+
+# dpkg-statoverride: honoured at the registered mode, for exactly this path.
+run_case "statoverride/ignored" 1 \
+    '        _fs_statoverride_matches "$1"' \
+    '        false'
+
+run_case "statoverride/mode-unchecked" 1 \
+    '        && (( 8#${reg##* } == 8#${st##* } ))' \
+    '        && true'
+
+run_case "statoverride/glob-match-counted" 1 \
+    '        if ($0 == ENVIRON["P"]) { print u, g, m; exit } }'"'"') || return 1' \
+    '        print u, g, m; exit }'"'"') || return 1'

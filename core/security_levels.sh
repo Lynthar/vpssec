@@ -435,6 +435,7 @@ declare -gA CHECK_SCORE_CATEGORY=(
     # direction (same reasoning as lock_state_unknown above).
     ["update.check_failed"]="info"
     ["update.index_stale"]="info"
+    ["update.no_security_source"]="info"   # a fact about the sources beside the count, not scored
     ["update.no_updates"]="required"
     ["update.updates_available"]="required"
     ["update.unattended_enabled"]="recommended"
@@ -741,6 +742,7 @@ declare -gA CHECK_SCORE_CATEGORY=(
     ["webapp.php_dangerous_functions"]="conditional"
     ["webapp.php_session_security"]="conditional"
     ["webapp.php_open_basedir"]="conditional"
+    ["webapp.php_config_unreadable"]="info"   # not measured: no score either way
     ["webapp.ssl_cert_expiry"]="required"
     ["webapp.sensitive_files"]="required"
     ["webapp.sensitive_files_ok"]="required"
@@ -786,6 +788,7 @@ declare -gA CHECK_SCORE_CATEGORY=(
     ["users.password_policy_weak"]="info"
     ["users.password_policy_ok"]="info"
     ["ufw.ipv6_no_traffic"]="info"
+    ["ufw.ipv6_dropped"]="info"               # connectivity, not exposure: IPv6 is dropped
     # Dedup — counted by the authoritative sibling check
     ["kernel.kernel_params_high"]="info"      # ASLR-off already counted by kernel.aslr_disabled
     ["update.unattended_unsupported"]="info"  # Arch passed-context state

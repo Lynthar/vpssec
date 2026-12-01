@@ -10,3 +10,13 @@ run_case "none/debian-not-installed-dropped" 1 \
 run_case "none/installed-ufw-ignored" 1 \
     '            if ! _ufw_installed; then' \
     '            if true; then'
+
+# Rules dropping only some packets: the ufw checks and their fixes skipped again,
+# or the note on what was found left out.
+run_case "partial/checks-skipped" 1 \
+    '        none|partial)' \
+    '        none)'
+
+run_case "partial/unsaid" 1 \
+    '            if [[ "$active_fw" == partial ]]; then' \
+    '            if false; then'

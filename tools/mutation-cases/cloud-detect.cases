@@ -20,8 +20,8 @@ run_case "openstack/nova-product-ignored" 1 \
 
 # Nova's i-%08x ids read as AWS again without the /openstack probe.
 run_case "openstack/i-id-taken-as-aws" 1 \
-    '            if [[ "$provider" == aws* ]] && curl -fs --connect-timeout 1 -m 2 \' \
-    '            if false && curl -fs --connect-timeout 1 -m 2 \'
+    '            if [[ "$provider" == aws* ]] && cloud_imds_curl -fs --connect-timeout 1 -m 2 \' \
+    '            if false && cloud_imds_curl -fs --connect-timeout 1 -m 2 \'
 
 # Every Hyper-V guest reads as Azure without the asset-tag test.
 run_case "azure/asset-tag-ignored" 1 \
@@ -41,3 +41,43 @@ run_case "dmi/virtual-machine-is-azure" 1 \
 run_case "getter/detection-skipped" 1 \
     '    [[ -n "$VPSSEC_CLOUD_PROVIDER" ]] || VPSSEC_CLOUD_PROVIDER=$(_detect_cloud_provider)' \
     '    [[ -n "$VPSSEC_CLOUD_PROVIDER" ]] || VPSSEC_CLOUD_PROVIDER=unknown'
+
+# ---- no proxy between the host and its metadata service -----------------
+
+# ~/.curlrc read again, a proxy variable obeyed, or -q where curl ignores it.
+run_case "proxy/curlrc-read" 1 \
+    "    curl -q --noproxy '*' \"\$@\"" \
+    "    curl --noproxy '*' \"\$@\""
+
+run_case "proxy/proxy-variables-obeyed" 1 \
+    "    curl -q --noproxy '*' \"\$@\"" \
+    "    curl -q \"\$@\""
+
+run_case "proxy/q-not-first" 1 \
+    "    curl -q --noproxy '*' \"\$@\"" \
+    "    curl --noproxy '*' -q \"\$@\""
+
+# Single probes that bypass the wrapper: first, token, IMDSv1, OpenStack, Azure, GCP.
+run_case "proxy/tencent-probe-direct" 1 \
+    '        if cloud_imds_curl -fs --connect-timeout 1 -m 2 \' \
+    '        if curl -fs --connect-timeout 1 -m 2 \'
+
+run_case "proxy/token-put-direct" 1 \
+    '        _aws_token=$(cloud_imds_curl -fs -X PUT --connect-timeout 1 -m 2 \' \
+    '        _aws_token=$(curl -fs -X PUT --connect-timeout 1 -m 2 \'
+
+run_case "proxy/v1-region-direct" 2 \
+    '            _imds_body=$(cloud_imds_curl -fs --connect-timeout 1 -m 2 \' \
+    '            _imds_body=$(curl -fs --connect-timeout 1 -m 2 \'
+
+run_case "proxy/openstack-probe-direct" 1 \
+    '            if [[ "$provider" == aws* ]] && cloud_imds_curl -fs --connect-timeout 1 -m 2 \' \
+    '            if [[ "$provider" == aws* ]] && curl -fs --connect-timeout 1 -m 2 \'
+
+run_case "proxy/azure-probe-direct" 1 \
+    '            if cloud_imds_curl -fs --connect-timeout 1 -m 2 -H "Metadata: true" \' \
+    '            if curl -fs --connect-timeout 1 -m 2 -H "Metadata: true" \'
+
+run_case "proxy/gcp-probe-direct" 1 \
+    '            elif cloud_imds_curl -fs --connect-timeout 1 -m 2 \' \
+    '            elif curl -fs --connect-timeout 1 -m 2 \'

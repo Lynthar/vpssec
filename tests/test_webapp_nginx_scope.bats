@@ -20,6 +20,9 @@ exit 0
 SH
     # The headers check requests every site: no test may reach a real one.
     _curl_answers
+    # No Apache either, whatever the host has: its DocumentRoots are web roots too.
+    APACHE_CONF="$BATS_TEST_TMPDIR/absent/apache2.conf"
+    APACHE_CONF_ALT="$BATS_TEST_TMPDIR/absent/httpd.conf"
 }
 
 # curl answers a URL from $BATS_TEST_TMPDIR/curl, an exit code on the first line
@@ -75,7 +78,45 @@ _field() { jq -r --arg id "$1" --arg f "$2" '.[] | select(.id == $id) | .[$f] //
     _vpssec_refute grep -qE 'webapp\.nginx_(weak_ssl|weak_ciphers|hsts_missing|hsts_weak)$' <<<"$(_ids)"
 }
 
-@test "tls: a TLS server inheriting the stock http{} line is reported, naming http" {
+# The stub nginx, answering -V with TLS library line $1 as well as -T.
+_nginx_built_with() {
+    _vpssec_stub_script nginx <<SH
+case "\$*" in
+    *-T*) cat "$BATS_TEST_TMPDIR/dump" ;;
+    *-V*) printf 'nginx version: nginx/1.22.1\n%s\nTLS SNI support enabled\n' '$1' >&2 ;;
+esac
+exit 0
+SH
+}
+
+_OPENSSL3='built with OpenSSL 3.0.20 7 Apr 2026 (running with OpenSSL 3.0.22 25 Aug 2026)'
+
+@test "tls: before OpenSSL 3 a server inheriting the stock http{} line is reported, naming http" {
+    _nginx_built_with 'built with OpenSSL 1.1.1n  15 Mar 2022'
+    _dump_with_site 'server { listen 443 ssl; server_name shop.example; }'
+    _audit_nginx
+    [ "$(_desc webapp.nginx_weak_ssl)" = "shop.example: TLSv1, TLSv1.1, set in the http block" ]
+}
+
+@test "tls: under OpenSSL 3 the stock http{} line negotiates no weak protocol" {
+    # Security level 1 and up refuses TLS 1.1 and older: a handshake needs @SECLEVEL=0.
+    _nginx_built_with "$_OPENSSL3"
+    _dump_with_site 'server { listen 443 ssl; server_name shop.example; }'
+    _audit_nginx
+    _vpssec_refute grep -qxF webapp.nginx_weak_ssl <<<"$(_ids)"
+}
+
+@test "tls: under OpenSSL 3 a server whose ciphers end at @SECLEVEL=0 is reported" {
+    _nginx_built_with "$_OPENSSL3"
+    _dump_with_site 'server { listen 443 ssl; server_name a.example; ssl_ciphers "ALL:@SECLEVEL=0"; }
+server { listen 443 ssl; server_name b.example; ssl_ciphers "ALL:@SECLEVEL=0:@SECLEVEL=1"; }
+server { listen 443 ssl; server_name c.example; ssl_ciphers "HIGH:!aNULL"; }'
+    _audit_nginx
+    [ "$(_desc webapp.nginx_weak_ssl)" = "a.example: TLSv1, TLSv1.1, set in the http block" ]
+}
+
+@test "tls: a TLS library other than OpenSSL is judged by the protocol names" {
+    _nginx_built_with 'built with LibreSSL 3.8.2'
     _dump_with_site 'server { listen 443 ssl; server_name shop.example; }'
     _audit_nginx
     [ "$(_desc webapp.nginx_weak_ssl)" = "shop.example: TLSv1, TLSv1.1, set in the http block" ]
@@ -118,6 +159,19 @@ server { listen 443 ssl; server_name b.example; ssl_protocols TLSv1.3; }'
     _dump_with_site 'server { listen 80; server_name a.example; }'
     _audit_nginx
     _vpssec_refute grep -qxF webapp.nginx_hsts_missing <<<"$(_ids)"
+}
+
+@test "headers: every request skips .curlrc and any proxy, so it reaches this host" {
+    _dump_http 'server { listen 80; server_name a.example; }
+server { listen 443 ssl; server_name b.example; }'
+    _answer 'http://a.example/' 0 'HTTP/1.1 301 Moved' 'Location: /in/'
+    _answer 'http://a.example/in/' 0 'HTTP/1.1 200 OK' "${_ALL_FOUR[@]}"
+    _answer 'https://b.example/' 0 'HTTP/1.1 200 OK' "${_ALL_FOUR[@]}"
+    nginx_dump_reset
+    nginx_dump_load
+    run _webapp_nginx_header_results
+    [ "$(grep -c '^curl ' "$VPSSEC_STUB_LOG")" -eq 3 ]
+    [ "$(grep -c '^curl -q --noproxy \* ' "$VPSSEC_STUB_LOG")" -eq 3 ]
 }
 
 @test "server_tokens: off in one server leaves the other reported" {
@@ -510,6 +564,27 @@ SH
 
     run _webapp_sensitive_files
     [ "$output" = "$BATS_TEST_TMPDIR/www/blog/.htpasswd" ]
+}
+
+@test "sensitive files: the directory above a docroot is not walked, unless it is a root itself" {
+    # The Laravel shape: nginx serves public/, .env sits one level up and is never
+    # served. The stock roots are kept, with /var/www moved under the test directory.
+    local www="$BATS_TEST_TMPDIR/var/www"
+    WEB_ROOTS=("${WEB_ROOTS[@]/#\/var\/www/$www}")
+    _webapp_php_installed() { return 1; }
+    mkdir -p "$www/myapp/public"
+    printf 'APP_KEY=x\n' > "$www/myapp/.env"
+    printf '<?php\n' > "$www/myapp/public/index.php"
+    _dump_http "server { listen 80; root $www/myapp/public; }"
+    if webapp_audit >/dev/null; then :; fi
+    _vpssec_refute grep -qxF webapp.sensitive_files <<<"$(_ids)"
+    grep -qxF webapp.sensitive_files_ok <<<"$(_ids)"
+
+    _dump_http "server { listen 80; root $www; }"
+    nginx_dump_reset
+    nginx_dump_load
+    run _webapp_sensitive_files
+    [ "$output" = "$www/myapp/.env" ]
 }
 
 @test "sensitive files: a root nginx serves is walked, through the symlink it names" {

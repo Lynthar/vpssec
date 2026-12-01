@@ -157,3 +157,19 @@ run_case "rollback/backup-failure-swallowed" 1 \
 run_case "live-restore/flag-unseen" 1 \
     '    _docker_configured_setting live-restore true' \
     "    jq -e '.[\"live-restore\"] == true' \"\$DOCKER_DAEMON_JSON\" &>/dev/null"
+
+# A setting docker failed to give, read from the configuration instead.
+run_case "icc/failed-setting-from-config" 1 \
+    "        --format '{{index .Options \"com.docker.network.bridge.enable_icc\"}}' 2>/dev/null) || return 2" \
+    "        --format '{{index .Options \"com.docker.network.bridge.enable_icc\"}}' 2>/dev/null) || icc=\"\""
+
+# jq's own error status passed through reads as "not judged", and nothing is reported.
+run_case "icc/config-error-unjudged" 1 \
+    '    _docker_configured_setting icc false || return 1' \
+    '    _docker_configured_setting icc false'
+
+# Occurrence 2 is docker_fix's; 1 is docker_audit's. Kept, a query the audit saw fail
+# turns the fix's verification into a read of daemon.json.
+run_case "fix/audit-failure-mark-kept" 2 \
+    '    rm -f "$DOCKER_QUERY_FAILED_MARK"' \
+    '    :'

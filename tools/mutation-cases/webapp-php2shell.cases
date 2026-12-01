@@ -1,8 +1,8 @@
 # Mutation cases: tests/test_webapp_php2shell.bats against modules/webapp.sh.
 # mutate-suite: modules/webapp.sh tests/test_webapp_php2shell.bats
 #
-# php-fpm is a stub reporting a version; the package lookup and the php.ini
-# reader are shell functions, so nothing here reads a real PHP install.
+# php-fpm is a stub reporting a version, the package lookup a shell function and
+# the settings set as _webapp_php_load leaves them: nothing reads a real PHP install.
 
 # The fix release itself reported as unfixed, or one branch's fix off by one.
 run_case "range/fix-release-affected" 1 \
@@ -28,8 +28,12 @@ run_case "range/8.6-rc4-affected" 1 \
     '    (( major == 8 && minor == 6 && patch == 0 )) && [[ "$rest" =~ ^(alpha|beta|RC[1-4]$) ]]'
 
 run_case "versions/fpm-not-asked" 1 \
-    '    command -v php-fpm 2>/dev/null' \
+    '    command_path php-fpm || true' \
     '    :'
+
+run_case "versions/no-cli-ends-the-list" 1 \
+    '    command_path php || true' \
+    '    command_path php'
 
 run_case "note/fixed-php-noted" 1 \
     '        _webapp_php2shell_affected "$v" || continue' \
@@ -43,7 +47,11 @@ run_case "note/changelog-command-dropped" 1 \
     '            checks+=("$hint")' \
     '            :'
 
-# Unset is PHP's default, which leaves the upload-progress path open.
-run_case "stopgap/unset-read-as-off" 1 \
-    '    if _webapp_php_is_true "${stopgap:-On}"; then' \
-    '    if _webapp_php_is_true "${stopgap:-Off}"; then'
+run_case "stopgap/on-never-seen" 1 \
+    '        if _webapp_php_is_true "$(_webapp_php_conf "$label" session.upload_progress.enabled)"; then' \
+    '        if false; then'
+
+# Nothing read is not "off": no SAPI said so.
+run_case "stopgap/unread-said-off" 1 \
+    '    elif (( ${#WEBAPP_PHP_SAPIS[@]} )); then' \
+    '    elif true; then'

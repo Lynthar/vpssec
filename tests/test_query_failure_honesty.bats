@@ -83,9 +83,11 @@ setup() {
 
 @test "update: a real zero still passes as no_updates" {
     source "$(_vpssec_repo_root)/modules/update.sh"
+    VPSSEC_PKG_MGR=apt
     pkg_update_count() { echo 0; }
     pkg_security_update_count() { echo 0; }
     pkg_index_age_days() { echo 1; }
+    pkg_security_source() { return 0; }
 
     _update_audit_available
 
@@ -98,9 +100,12 @@ setup() {
 # with nothing to install: zero from an index that cannot know is not "up to date".
 @test "update: zero from an index never refreshed is unknown, not no_updates" {
     source "$(_vpssec_repo_root)/modules/update.sh"
+    VPSSEC_PKG_MGR=apt
     pkg_update_count() { echo 0; }
     pkg_security_update_count() { echo 0; }
     pkg_index_age_days() { return 0; }
+    # Its sources were never fetched: they cannot be judged, whatever apt says.
+    pkg_security_source() { return 1; }
 
     _update_audit_available
 
@@ -111,6 +116,8 @@ setup() {
 
 @test "update: zero from an index older than the stale limit is unknown too" {
     source "$(_vpssec_repo_root)/modules/update.sh"
+    VPSSEC_PKG_MGR=apt
+    pkg_security_source() { return 0; }
     pkg_update_count() { echo 0; }
     pkg_security_update_count() { echo 0; }
     pkg_index_age_days() { echo $(( UPDATE_INDEX_STALE_DAYS + 1 )); }
@@ -124,6 +131,62 @@ setup() {
     pkg_index_age_days() { echo "$UPDATE_INDEX_STALE_DAYS"; }
     _update_audit_available
     run jq -r '.[].id' "$VPSSEC_STATE/checks.json"
+    [ "$output" = "update.no_updates" ]
+}
+
+# A source list without a security suite: zero pending is all such a host ever
+# sees, and the security fixes it lacks were never offered.
+_no_security_source() {
+    source "$(_vpssec_repo_root)/modules/update.sh"
+    VPSSEC_PKG_MGR=apt
+    pkg_security_update_count() { echo 0; }
+    pkg_index_age_days() { echo 1; }
+    pkg_security_source() { return 1; }
+    _distro_osrelease_field() { [[ "$1" == VERSION_CODENAME ]] && echo trixie; }
+}
+
+@test "update: zero with no security suite in the sources is not no_updates" {
+    _no_security_source
+    pkg_update_count() { echo 0; }
+
+    _update_audit_available
+
+    run jq -r '[.[] | "\(.id) \(.status)"] | join(",")' "$VPSSEC_STATE/checks.json"
+    [ "$output" = "update.no_security_source failed" ]
+    [ "${CHECK_SCORE_CATEGORY[update.no_security_source]}" = "info" ]
+    run jq -r '.[0].suggestion' "$VPSSEC_STATE/checks.json"
+    [[ "$output" == *"(trixie-security)"* ]]
+}
+
+@test "update: pending updates on such a host still name the missing suite" {
+    _no_security_source
+    pkg_update_count() { echo 3; }
+
+    _update_audit_available
+
+    run jq -r '[.[] | "\(.id) \(.severity)"] | sort | join(",")' "$VPSSEC_STATE/checks.json"
+    [ "$output" = "update.no_security_source low,update.updates_available low" ]
+}
+
+@test "update: a security-source query that fails is unanswered, not a pass" {
+    _no_security_source
+    pkg_update_count() { echo 0; }
+    pkg_security_source() { return 2; }
+
+    _update_audit_available
+
+    run jq -r '[.[] | "\(.id) \(.status)"] | join(",")' "$VPSSEC_STATE/checks.json"
+    [ "$output" = "update.check_failed failed" ]
+}
+
+@test "update: only apt is asked about security suites" {
+    _no_security_source
+    pkg_update_count() { echo 0; }
+    VPSSEC_PKG_MGR=dnf
+
+    _update_audit_available
+
+    run jq -r '[.[] | .id] | join(",")' "$VPSSEC_STATE/checks.json"
     [ "$output" = "update.no_updates" ]
 }
 
@@ -425,7 +488,7 @@ _kernel_ipv6_fw_emitted() {
         "$VPSSEC_STATE/checks.json"
 }
 
-# ip6tables with an accepting INPUT chain, answering `-L -n` and `-S INPUT` as
+# ip6tables with an accepting INPUT chain, answering `-L -n`, `-S` and `-S INPUT` as
 # the real tool does; with $1 = docker, FORWARD carries Docker's jumps.
 _ip6tables_accepting() {
     local fwd=""
@@ -435,6 +498,9 @@ DOCKER-FORWARD  all      ::/0                 ::/0'
     _vpssec_stub_script ip6tables <<SH
 case "\$*" in
     "-S INPUT") echo "-P INPUT ACCEPT" ;;
+    "-S")
+        printf '%s\n' "-P INPUT ACCEPT" "-P FORWARD ACCEPT" "-P OUTPUT ACCEPT"
+        [[ -s "$BATS_TEST_TMPDIR/ip6.fwd" ]] && printf '%s\n' "-N DOCKER-USER" "-A FORWARD -j DOCKER-USER" ;;
     "-L -n")
         printf '%s\n' "Chain INPUT (policy ACCEPT)" "target     prot opt source               destination" ""
         printf '%s\n' "Chain FORWARD (policy ACCEPT)" "target     prot opt source               destination"
@@ -491,15 +557,32 @@ SH
 
 @test "kernel: an IPv6 INPUT drop in ip6tables filters IPv6" {
     _fw_probes_answer 'exit 0'
-    _vpssec_stub_script ip6tables <<<'[[ "$*" == "-S INPUT" ]] && echo "-P INPUT DROP"; exit 0'
+    _vpssec_stub_script ip6tables <<<'[[ "$*" == -S* ]] && echo "-P INPUT DROP"; exit 0'
     [ "$(_kernel_ipv6_fw_emitted)" = "kernel.ipv6_firewall_ok passed" ]
 }
 
-@test "kernel: active ufw filters IPv6 only with IPV6=yes" {
+# ip6tables as ufw 0.36.2 leaves it with IPV6 off: every policy DROP, loopback alone admitted.
+_ip6tables_ufw_dropped() {
+    _vpssec_stub_script ip6tables <<SH
+case "\$*" in
+    "-S"|"-S INPUT") cat "$(_vpssec_repo_root)/tests/fixtures/ip6tables-S-ufw-ipv6-off-debian12.txt" ;;
+    "-L INPUT -n") cat "$(_vpssec_repo_root)/tests/fixtures/ip6tables-L-INPUT-ufw-ipv6-off-debian12.txt" ;;
+esac
+exit 0
+SH
+}
+
+@test "kernel: active ufw filters IPv6 by rule with IPV6=yes, and drops it all without" {
     _fw_probes_answer 'exit 0'
     _vpssec_stub ufw 0 "Status: active"
     DISTRO_UFW_DEFAULTS="$BATS_TEST_TMPDIR/ufw"
     printf 'IPV6=no\n#IPV6=yes\n' > "$DISTRO_UFW_DEFAULTS"
+    _ip6tables_ufw_dropped
+    [ "$(_kernel_ipv6_fw_emitted)" = "kernel.ipv6_firewall_ok passed" ]
+
+    # ip6tables could not list INPUT when ufw started: ufw left IPv6 alone.
+    state_init
+    _ip6tables_accepting
     [ "$(_kernel_ipv6_fw_emitted)" = "kernel.ipv6_firewall_missing failed" ]
 
     state_init
@@ -514,6 +597,7 @@ SH
 @test "kernel: ufw's IPV6 is read as ufw reads it: the last line wins, in any case" {
     _fw_probes_answer 'exit 0'
     _vpssec_stub ufw 0 "Status: active"
+    _ip6tables_accepting
     DISTRO_UFW_DEFAULTS="$BATS_TEST_TMPDIR/ufw"
     printf 'IPV6=yes\nIPV6=no\n' > "$DISTRO_UFW_DEFAULTS"
     [ "$(_kernel_ipv6_fw_emitted)" = "kernel.ipv6_firewall_missing failed" ]
@@ -521,6 +605,14 @@ SH
     state_init
     printf 'IPV6=YES\n' > "$DISTRO_UFW_DEFAULTS"
     [ "$(_kernel_ipv6_fw_emitted)" = "kernel.ipv6_firewall_ok passed" ]
+}
+
+@test "kernel: rules dropping only some IPv4 are no firewall: a missing IPv6 one is not a second finding" {
+    _fw_probes_answer 'printf "%s\n" "-P INPUT ACCEPT" "-A INPUT -s 203.0.113.50/32 -j DROP"'
+    _ip6tables_accepting
+    run fw_backend
+    [ "$output" = "partial" ]
+    [ "$(_kernel_ipv6_fw_emitted)" = "" ]
 }
 
 @test "kernel: an ip6tables listing that fails is unknown, not an empty ruleset" {
@@ -676,9 +768,13 @@ SH
     [ -z "$output" ]
 }
 
-@test "ufw: a drop rule or a drop policy beside that skeleton is still nftables" {
+@test "ufw: a drop policy or a final drop beside that skeleton is nftables, one dropped port is not" {
     _fw_probes_answer 'exit 0'
     _nft_ufw_skeleton accept "tcp dport 23 drop"
+    run fw_backend
+    [ "$output" = "partial" ]
+
+    _nft_ufw_skeleton accept "counter packets 0 bytes 0 drop"
     run fw_backend
     [ "$output" = "nftables" ]
 
@@ -774,14 +870,24 @@ _nft_f2b_table() {
     [ "$output" = "none" ]
 }
 
-@test "iptables: a drop policy, a drop rule or a jump into an own chain is a firewall" {
+@test "iptables: a drop policy, a final REJECT or a jump into an own chain ending in DROP is a firewall" {
     local rules
     for rules in '"-P INPUT DROP"' \
-                 '"-P INPUT ACCEPT" "-A INPUT -p tcp --dport 23 -j REJECT"' \
-                 '"-P INPUT ACCEPT" "-A INPUT -j my-firewall"'; do
+                 '"-P INPUT ACCEPT" "-A INPUT -p tcp --dport 22 -j ACCEPT" "-A INPUT -j REJECT"' \
+                 '"-P INPUT ACCEPT" "-N my-firewall" "-A INPUT -j my-firewall" "-A my-firewall -j DROP"'; do
         _fw_probes_answer "printf '%s\n' $rules"
         run fw_backend
         [ "$output" = "iptables" ] || { echo "$rules -> $output"; false; }
+    done
+}
+
+@test "iptables: one rejected port, or a jump into a chain it cannot see, is not" {
+    local rules
+    for rules in '"-P INPUT ACCEPT" "-A INPUT -p tcp --dport 23 -j REJECT"' \
+                 '"-P INPUT ACCEPT" "-A INPUT -j my-firewall"'; do
+        _fw_probes_answer "printf '%s\n' $rules"
+        run fw_backend
+        [ "$output" = "partial" ] || { echo "$rules -> $output"; false; }
     done
 }
 

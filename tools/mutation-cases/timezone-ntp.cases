@@ -20,14 +20,49 @@ run_case "ntp/unqueryable-never-said" 1 \
     '        echo "none"'
 
 run_case "ntp/unqueryable-arm-dead" 1 \
-    '    elif [[ "$ntp_status" == "unqueryable" ]]; then' \
-    '    elif false; then'
+    '    elif [[ "$ntp_status" == "unqueryable" || "$ntp_status" == "sync_unknown" ]]; then' \
+    '    elif [[ "$ntp_status" == "sync_unknown" ]]; then'
 
-# timesyncd running with timedated unreachable is running, not unsynchronised.
-run_case "ntp/timesyncd-unasked-reads-unsynced" 1 \
-    '                *)   echo "active $service" ;;' \
-    '                *)   echo "active_not_synced $service" ;;'
+# A running daemon whose sync state went unread is neither synced nor disabled.
+run_case "ntp/sync-unknown-reads-disabled" 1 \
+    '    elif [[ "$ntp_status" == "unqueryable" || "$ntp_status" == "sync_unknown" ]]; then' \
+    '    elif [[ "$ntp_status" == "unqueryable" ]]; then'
+
+run_case "ntp/sync-unknown-given-systemctl-reason" 1 \
+    "        [[ \"\$ntp_status\" == \"sync_unknown\" ]] && why='timezone.ntp_sync_unknown_desc'" \
+    '        :'
+
+# timesyncd with timedated unreachable: the file it touches on a sync decides,
+# and without it nothing is claimed.
+run_case "ntp/timesyncd-file-ignored" 1 \
+    '                *)   if [[ -e "$TZ_TIMESYNC_SYNCED" ]]; then echo "synced $service"' \
+    '                *)   if false; then echo "synced $service"'
+
+run_case "ntp/timesyncd-unasked-reads-synced" 1 \
+    '                     else echo "sync_unknown $service"; fi ;;' \
+    '                     else echo "synced $service"; fi ;;'
 
 run_case "ntp/chrony-sync-never-read" 1 \
-    '            if grep -qiE '"'"'Leap status[[:space:]]*:[[:space:]]*Normal'"'"' <<<"$tracking"; then' \
+    '            elif grep -qiE '"'"'Leap status[[:space:]]*:[[:space:]]*(Normal|Insert|Delete)'"'"' <<<"$tracking"; then' \
+    '            elif false; then'
+
+run_case "ntp/chrony-leap-second-unsynced" 1 \
+    '            elif grep -qiE '"'"'Leap status[[:space:]]*:[[:space:]]*(Normal|Insert|Delete)'"'"' <<<"$tracking"; then' \
+    '            elif grep -qiE '"'"'Leap status[[:space:]]*:[[:space:]]*Normal'"'"' <<<"$tracking"; then'
+
+run_case "ntp/chronyc-failure-reads-unsynced" 1 \
+    '            if ! tracking=$(chronyc tracking 2>/dev/null) || ! grep -qi '"'"'Leap status'"'"' <<<"$tracking"; then' \
+    '            if false; then'
+
+# ntpq exits 0 with or without a system peer, and with the daemon gone.
+run_case "ntp/ntpq-any-answer-synced" 1 \
+    "            elif grep -q '^[*o]' <<<\"\$peers\"; then" \
+    '            elif true; then'
+
+run_case "ntp/ntpq-pps-peer-ignored" 1 \
+    "            elif grep -q '^[*o]' <<<\"\$peers\"; then" \
+    "            elif grep -q '^[*]' <<<\"\$peers\"; then"
+
+run_case "ntp/ntpq-unanswered-reads-unsynced" 1 \
+    "            if ! grep -q 'refid' <<<\"\$peers\"; then" \
     '            if false; then'

@@ -107,7 +107,9 @@ _scan() { _vpssec_scan_secrets_in_content "$1"; }
     local key="AKIA$(_rep C 16)"
     _vpssec_stub_script curl <<SH
 case "\$*" in
-    *169.254.169.254/latest/user-data*) printf '#cloud-config\nruncmd: [echo %s]\n' "$key" ;;
+    *169.254.169.254/latest/user-data*)
+        printf '#cloud-config\nruncmd: [echo %s]\n' "$key"
+        [[ "\$*" != *http_code* ]] || printf 200 ;;
     *) exit 7 ;;
 esac
 SH

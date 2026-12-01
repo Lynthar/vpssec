@@ -68,6 +68,30 @@ declare -ga FS_SGID_WHITELIST=(
     "/usr/bin/groupmems"
 )
 
+# Names that hand root, or the file's group, to whoever runs them with an s bit. From
+# GTFOBins' SUID list, cut to what Debian, Ubuntu, RHEL and Arch base installs carry;
+# ssh-agent stays off it, Debian ships it setgid. Globs, matched against the file name.
+declare -ga FS_SETID_NEVER=(
+    # shells and interpreters
+    bash dash zsh tcsh csh 'perl*' 'python*' 'lua*' gawk mawk
+    # editors and pagers
+    vi 'vim*' ex nano ed less more pg zless man
+    # read, write or copy any file
+    cat cp mv dd tee install shred head tail cut sort uniq comm join paste split csplit
+    nl od hexdump base32 base64 basenc strings readelf nm ar as file iconv fold fmt
+    expand unexpand rev tac pr ptx ul wc cmp diff column look grep egrep fgrep sed
+    tar gzip bzip2 xz zic tic date dmesg getent last jq sqlite3 shuf
+    msgattrib msgcat msgconv msgfilter msgmerge msguniq chmod chown chattr setfacl setcap
+    # run another program
+    env nice nohup timeout stdbuf xargs chroot setarch unshare nsenter chrt ionice choom
+    flock script run-parts start-stop-daemon capsh find watch agetty logsave
+    # system and package tools
+    systemctl busctl sysctl ip bridge ss dmsetup debugfs 'ldconfig*' 'ld-linux*' ld.so
+    update-alternatives vigr vipw apt-get dpkg rpm rpmdb rpmquery rpmverify
+    # network clients
+    curl wget openssl ssh scp sftp ssh-keygen ssh-keyscan ftp telnet rlogin
+)
+
 # Sensitive files and their expected modes. The backup-shadow files
 # (/etc/shadow-, /etc/gshadow-) are here on purpose: they hold the same
 # hashes as the originals and are a classic blind spot.
@@ -143,7 +167,7 @@ declare -ga FS_CRON_DIRS=(/etc/cron.d /etc/cron.daily /etc/cron.hourly /etc/cron
 
 # True when the package manager says PATH's on-disk MODE differs from what
 # its package shipped. dpkg cannot verify modes, so on Debian this always
-# returns "not tampered" and the explicit whitelists stay the guard.
+# returns "not tampered" and FS_SETID_NEVER with the whitelists stays the guard.
 _fs_pkg_mode_tampered() {
     local path="$1" out
     case "${VPSSEC_PKG_MGR:-}" in
@@ -189,6 +213,39 @@ _fs_display_path() {
     if [[ "$1" == *[[:cntrl:]]* ]]; then printf '%q\n' "$1"; else printf '%s\n' "$1"; fi
 }
 
+# True when $1's file name is one FS_SETID_NEVER holds.
+_fs_never_setid() {
+    local name="${1##*/}" pattern
+    for pattern in "${FS_SETID_NEVER[@]}"; do
+        [[ "$name" == $pattern ]] && return 0
+    done
+    return 1
+}
+
+# True when dpkg-statoverride registers $1 at the owner, group and mode it has now:
+# an administrator set that mode through dpkg, which reapplies it on every upgrade.
+_fs_statoverride_matches() {
+    local reg st
+    # --list takes a glob, so only the entry for exactly this path counts.
+    reg=$(dpkg-statoverride --list "$1" 2>/dev/null | P="$1" awk '{
+        u = $1; g = $2; m = $3; sub(/^[^ ]+ [^ ]+ [^ ]+ /, "")
+        if ($0 == ENVIRON["P"]) { print u, g, m; exit } }') || return 1
+    st=$(stat -c '%U %G %a' -- "$1" 2>/dev/null) || return 1
+    [[ "$reg" =~ ^[^\ ]+\ [^\ ]+\ [0-7]+$ && "${reg% *}" == "${st% *}" ]] \
+        && (( 8#${reg##* } == 8#${st##* } ))
+}
+
+# A setid file its package ships as such. dpkg vouches for no mode and rpm or pacman
+# only while they answer, so a FS_SETID_NEVER name is exempt solely at the mode
+# dpkg-statoverride registers for it, on any distribution.
+_fs_pkg_setid_exempt() {
+    if _fs_never_setid "$1"; then
+        _fs_statoverride_matches "$1"
+        return
+    fi
+    file_owned_by_package "$1" && ! _fs_pkg_mode_tampered "$1"
+}
+
 # Check if path is in whitelist (supports glob patterns)
 _fs_is_whitelisted() {
     local path="$1"
@@ -203,12 +260,8 @@ _fs_is_whitelisted() {
         [[ -n "$pattern" ]] && _fs_path_glob "$path" "$pattern" && return 0
     done < <(distro_suid_whitelist)
     # A package-owned SUID binary is distro-shipped — this replaced the
-    # per-release whitelists. Ownership alone is NOT enough: the exemption is
-    # refused wherever the manager can prove the mode was tampered.
-    if file_owned_by_package "$path" && ! _fs_pkg_mode_tampered "$path"; then
-        return 0
-    fi
-    return 1
+    # per-release whitelists. Ownership alone is NOT enough: see _fs_pkg_setid_exempt.
+    _fs_pkg_setid_exempt "$path"
 }
 
 # Walk / for the find predicates $3..., under the shared prunes, and print up to
@@ -231,9 +284,7 @@ _fs_walk() {
     return "$cut"
 }
 
-# SGID binaries that ship as such. A package-owned one is exempt UNLESS the
-# manager can prove its mode was tampered; dpkg cannot, so on Debian the
-# explicit list is the guard.
+# SGID binaries that ship as such: the explicit lists, then _fs_pkg_setid_exempt.
 _fs_sgid_exempt() {
     local pattern
     for pattern in "${FS_SGID_WHITELIST[@]}"; do
@@ -243,7 +294,7 @@ _fs_sgid_exempt() {
     while IFS= read -r pattern; do
         [[ -n "$pattern" ]] && _fs_path_glob "$1" "$pattern" && return 0
     done < <(distro_sgid_whitelist)
-    file_owned_by_package "$1" && ! _fs_pkg_mode_tampered "$1"
+    _fs_pkg_setid_exempt "$1"
 }
 
 # Non-whitelisted SUID files. -xdev handles other filesystems; the prune list

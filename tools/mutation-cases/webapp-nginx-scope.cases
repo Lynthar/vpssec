@@ -336,3 +336,42 @@ run_case "unsure/unsaid" 1 \
 run_case "name/duplicates-unlabelled" 1 \
     '                else if (named[label] > 1) label = label " (" w[1] ")"' \
     '                else label = label'
+
+# ---- weak protocols judged by what the TLS library can negotiate -------------
+
+run_case "tls/openssl3-taken-for-legacy" 1 \
+    '    [[ "$major" =~ ^[0-9]+$ ]] && (( major >= 3 )) && by_name=0' \
+    '    :'
+
+run_case "tls/openssl1-taken-for-3" 1 \
+    '    [[ "$major" =~ ^[0-9]+$ ]] && (( major >= 3 )) && by_name=0' \
+    '    [[ "$major" =~ ^[0-9]+$ ]] && (( major >= 1 )) && by_name=0'
+
+run_case "tls/seclevel-ignored" 1 \
+    '        (( by_name )) || _webapp_seclevel_zero "$ciphers" || continue' \
+    '        (( by_name )) || continue'
+
+run_case "tls/first-seclevel-wins" 1 \
+    "    lvl=\$(grep -oE '@SECLEVEL=[0-9]+' <<<\"\$1\" | tail -1)" \
+    "    lvl=\$(grep -oE '@SECLEVEL=[0-9]+' <<<\"\$1\" | head -1)"
+
+# nginx -V prints to stderr.
+run_case "tls/version-read-from-stdout" 1 \
+    "    nginx -V 2>&1 | LC_ALL=C sed -n 's/^built with OpenSSL \\([0-9][0-9]*\\)\\..*/\\1/p'" \
+    "    nginx -V 2>/dev/null | LC_ALL=C sed -n 's/^built with OpenSSL \\([0-9][0-9]*\\)\\..*/\\1/p'"
+
+# ---- the directory above a docroot -------------------------------------------
+
+run_case "roots/var-www-walked-again" 1 \
+    '    "/var/www/html"' \
+    '    "/var/www/html" "/var/www"'
+
+# A proxy from the environment or ~/.curlrc would answer for the site.
+run_case "headers/proxy-not-bypassed" 1 \
+    "    local -a opts=(-q --noproxy '*' -gsk -o /dev/null -D - -A vpssec --connect-timeout 2 --max-time 5)" \
+    "    local -a opts=(-q -gsk -o /dev/null -D - -A vpssec --connect-timeout 2 --max-time 5)"
+
+# curl honours -q only as its first argument.
+run_case "headers/curlrc-read" 1 \
+    "    local -a opts=(-q --noproxy '*' -gsk -o /dev/null -D - -A vpssec --connect-timeout 2 --max-time 5)" \
+    "    local -a opts=(--noproxy '*' -gsk -o /dev/null -D - -A vpssec --connect-timeout 2 --max-time 5 -q)"

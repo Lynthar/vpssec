@@ -22,6 +22,19 @@ setup() {
     _no_forwarding_daemons
     # No link is systemd-networkd's unless a test says so, whatever the host runs.
     _vpssec_stub networkctl 1
+    _coredump_merged
+}
+
+# systemd-analyze cat-config over the fake coredump.conf: the main file, then the
+# drop-ins by name, each under a "# <path>" line as systemd prints them.
+_coredump_merged() {
+    _vpssec_stub_script systemd-analyze <<SH
+[[ "\$*" == *"cat-config systemd/coredump.conf" ]] || exit 1
+for f in "$KERNEL_COREDUMP_CONF" "$KERNEL_COREDUMP_D"/*.conf; do
+    [[ -f "\$f" ]] && { echo "# \$f"; cat "\$f"; echo; }
+done
+exit 0
+SH
 }
 
 # Source the module, then repoint its paths at the fake /etc. The param table
@@ -1077,7 +1090,7 @@ _ufw_file_stock() {
 }
 
 @test "core dump: no limits drop-in when the hard limit is already 0" {
-    printf '# limits\n* hard core 0\n' > "$KERNEL_LIMITS_CONF"
+    printf '# limits\n* hard core 0\nroot hard core 0\n' > "$KERNEL_LIMITS_CONF"
     _sysctl_seed "fs.suid_dumpable" "1"
 
     run _kernel_fix_core_dump
@@ -1353,7 +1366,7 @@ _limits_only() { _sysctl_seed fs.suid_dumpable 0; mkdir -p "$KERNEL_LIMITS_D"; }
     # ansible-lockdown's CIS role writes limits.d/99_zero_core.conf.
     _limits_only
     printf '# limits\n' > "$KERNEL_LIMITS_CONF"
-    printf '*  hard  core  0\n' > "$KERNEL_LIMITS_D/99_zero_core.conf"
+    printf '*  hard  core  0\nroot  hard  core  0\n' > "$KERNEL_LIMITS_D/99_zero_core.conf"
 
     run _kernel_check_core_dump
     [ "$status" -eq 0 ]
@@ -1363,7 +1376,7 @@ _limits_only() { _sysctl_seed fs.suid_dumpable 0; mkdir -p "$KERNEL_LIMITS_D"; }
 @test "core dump: a soft core 0 alone caps nothing" {
     # Any process may raise its soft limit up to the hard one.
     _limits_only
-    printf '* soft core 0\n' > "$KERNEL_LIMITS_CONF"
+    printf '* soft core 0\nroot soft core 0\n' > "$KERNEL_LIMITS_CONF"
 
     run _kernel_check_core_dump
     [ "$output" = "no_core_limit" ]
@@ -1371,7 +1384,7 @@ _limits_only() { _sysctl_seed fs.suid_dumpable 0; mkdir -p "$KERNEL_LIMITS_D"; }
 
 @test "core dump: a limits.d file read later lifts the limit again" {
     _limits_only
-    printf '* hard core 0\n' > "$KERNEL_LIMITS_CONF"
+    printf '* hard core 0\nroot hard core 0\n' > "$KERNEL_LIMITS_CONF"
     printf '* hard core unlimited\n' > "$KERNEL_LIMITS_D/50-dev.conf"
 
     run _kernel_check_core_dump
@@ -1385,11 +1398,147 @@ _limits_only() { _sysctl_seed fs.suid_dumpable 0; mkdir -p "$KERNEL_LIMITS_D"; }
 @test "core dump: the fix leaves limits.conf alone when limits.d already caps it" {
     _limits_only
     printf '# limits\n' > "$KERNEL_LIMITS_CONF"
-    printf '* hard core 0\n' > "$KERNEL_LIMITS_D/99_zero_core.conf"
+    printf '* hard core 0\nroot hard core 0\n' > "$KERNEL_LIMITS_D/99_zero_core.conf"
 
     run _kernel_fix_core_dump
     [ "$status" -eq 0 ]
     [ "$(cat "$KERNEL_LIMITS_CONF")" = "# limits" ]
+}
+
+@test "core dump: on Debian a limit for every user does not reach root, on RHEL it does" {
+    # Debian patches pam_limits to apply no "*" or group entry to root.
+    _limits_only
+    printf '* hard core 0\n' > "$KERNEL_LIMITS_CONF"
+    VPSSEC_DISTRO_FAMILY=debian
+    run _kernel_check_core_dump
+    [ "$output" = "no_core_limit" ]
+
+    VPSSEC_DISTRO_FAMILY=rhel
+    run _kernel_check_core_dump
+    [ -z "$output" ]
+
+    VPSSEC_DISTRO_FAMILY=debian
+    printf 'root - core 0\n' >> "$KERNEL_LIMITS_CONF"
+    run _kernel_check_core_dump
+    [ -z "$output" ]
+}
+
+@test "core dump: on Debian the fix converges with root's own line" {
+    _limits_only
+    VPSSEC_DISTRO_FAMILY=debian
+    printf '* hard core 0\n' > "$KERNEL_LIMITS_CONF"
+    run _kernel_fix_core_dump
+    [ "$status" -eq 0 ]
+    grep -qxF "root hard core 0" "$KERNEL_LIMITS_DROPIN"
+}
+
+# ==============================================================================
+# kernel.core_pattern decides which settings matter
+# ==============================================================================
+
+_SD_COREDUMP='|/usr/lib/systemd/systemd-coredump %P %u %g %s %t %c %h %d %F'
+_APPORT='|/usr/share/apport/apport -p%p -s%s -c%c -d%d -P%P -u%u -g%g -F%F -- %E'
+
+# Every file-pattern setting restricted: limits for everyone and root, suid_dumpable 0.
+_limits_all_zero() {
+    _limits_only
+    printf '* hard core 0\nroot hard core 0\n' > "$KERNEL_LIMITS_CONF"
+}
+
+@test "core dump: a file pattern is judged by the limits and fs.suid_dumpable" {
+    _limits_all_zero
+    _sysctl_seed fs.suid_dumpable 2
+    _sysctl_seed kernel.core_pattern '/var/lib/cores/core.%e.%p'
+    run _kernel_check_core_dump
+    [ "$output" = "suid_dumpable=2" ]
+}
+
+@test "core dump: a pipe to systemd-coredump is not restricted by the limits alone" {
+    # The kernel ignores RLIMIT_CORE for a pipe: the handler gets every dump.
+    _limits_all_zero
+    _sysctl_seed kernel.core_pattern "$_SD_COREDUMP"
+    run _kernel_check_core_dump
+    [ "$output" = "systemd_coredump" ]
+    _vpssec_refute _kernel_core_dump_restricted
+}
+
+@test "core dump: systemd-coredump is judged by its merged Storage, the last drop-in winning" {
+    _sysctl_seed kernel.core_pattern "$_SD_COREDUMP"
+    _sysctl_seed fs.suid_dumpable 2
+    mkdir -p "$KERNEL_COREDUMP_D"
+    printf '[Coredump]\n#Storage=none\n' > "$KERNEL_COREDUMP_CONF"
+    run _kernel_check_core_dump
+    [ "$output" = "systemd_coredump" ]
+
+    printf '[Coredump]\nStorage = none\n' > "$KERNEL_COREDUMP_D/50-none.conf"
+    run _kernel_check_core_dump
+    [ -z "$output" ]
+    _kernel_core_dump_restricted
+
+    printf '[Coredump]\nStorage=external\n' > "$KERNEL_COREDUMP_D/90-keep.conf"
+    run _kernel_check_core_dump
+    [ "$output" = "systemd_coredump" ]
+}
+
+@test "core dump: systemd-coredump whose configuration cannot be shown is not judged restricted" {
+    _sysctl_seed kernel.core_pattern "$_SD_COREDUMP"
+    _vpssec_stub systemd-analyze 1
+    run _kernel_check_core_dump
+    [ "$output" = "coredump_storage_unknown" ]
+}
+
+@test "core dump: apport receiving the dumps is a finding whatever the limits say" {
+    _limits_all_zero
+    _sysctl_seed kernel.core_pattern "$_APPORT"
+    run _kernel_check_core_dump
+    [ "$output" = "apport" ]
+    _vpssec_refute _kernel_core_dump_restricted
+}
+
+@test "core dump: on an apport host the fix writes its files, leaves apport alone, and names the manual step" {
+    _messages_on
+    _sysctl_seed kernel.core_pattern "$_APPORT"
+    _sysctl_seed fs.suid_dumpable 2
+    printf '# limits\n' > "$KERNEL_LIMITS_CONF"
+
+    run _kernel_fix_core_dump
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"$(i18n kernel.core_dump_apport_manual)"* ]]
+    [ "$(_runtime fs.suid_dumpable)" = 0 ]
+    grep -qxF "* hard core 0" "$KERNEL_LIMITS_DROPIN"
+    [ "$(_runtime kernel.core_pattern)" = "$_APPORT" ]
+    _vpssec_refute _vpssec_stub_called systemctl apport
+}
+
+@test "core dump: the fix writes Storage=none wherever systemd-coredump receives the dumps" {
+    # No coredump.conf at all: the pipe alone says systemd-coredump gets the dumps.
+    _sysctl_seed kernel.core_pattern "$_SD_COREDUMP"
+    _sysctl_seed fs.suid_dumpable 2
+    run _kernel_fix_core_dump
+    [ "$status" -eq 0 ]
+    grep -qxF "Storage=none" "$KERNEL_COREDUMP_DROPIN"
+}
+
+@test "core dump: a pipe that discards the dump is restricted; one vpssec does not know is not" {
+    _sysctl_seed fs.suid_dumpable 2
+    _sysctl_seed kernel.core_pattern '|/bin/false'
+    run _kernel_check_core_dump
+    [ -z "$output" ]
+
+    _sysctl_seed kernel.core_pattern '|/usr/libexec/abrt-hook-ccpp %s %c %p %u %g %t e %P %I %h'
+    run _kernel_check_core_dump
+    [ "$output" = "core_pattern=|/usr/libexec/abrt-hook-ccpp" ]
+}
+
+@test "core dump: a core_pattern that cannot be read is no file pattern" {
+    _limits_all_zero
+    _vpssec_stub_script sysctl <<SH
+[[ "\$*" == "-n kernel.core_pattern" ]] && exit 255
+[[ "\$1" == -n ]] && cat "$sysctl_store/\$2" 2>/dev/null
+exit 0
+SH
+    run _kernel_check_core_dump
+    [ "$output" = "core_pattern_unreadable" ]
 }
 
 # ==============================================================================

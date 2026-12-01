@@ -129,16 +129,35 @@ _update_audit_available() {
         return 0
     fi
 
+    # Zero read from an index never refreshed, or refreshed long ago, is not "up
+    # to date"; nor, pending or not, is a host whose sources carry no security suite.
+    local age src=0
+    age=$(pkg_index_age_days)
+    if [[ "$VPSSEC_PKG_MGR" == apt && -n "$age" ]]; then
+        pkg_security_source || src=$?
+    fi
+    if (( src == 1 )); then
+        local codename
+        codename=$(_distro_osrelease_field VERSION_CODENAME)
+        check_emit "update.no_security_source" low failed \
+            desc="$(i18n 'update.no_security_source_desc')" \
+            suggestion="$(i18n 'update.no_security_source_fix' "suite=${codename:-<codename>}-security")"
+        print_severity "low" "$(i18n 'update.no_security_source')"
+    fi
+
     if ((update_count == 0)); then
-        # Zero read from an index never refreshed, or refreshed long ago, is not
-        # "up to date": that data cannot answer the question.
-        local age
-        age=$(pkg_index_age_days)
         if [[ -z "$age" ]]; then
             check_emit "update.index_stale" low failed \
                 desc="$(i18n 'update.index_never_refreshed_desc')" \
                 suggestion="$(_update_refresh_suggestion)"
             print_severity "low" "$(i18n 'update.index_stale')"
+        elif (( src == 2 )); then
+            check_emit "update.check_failed" low failed \
+                desc="$(i18n 'update.check_failed_desc')" \
+                suggestion="$(_update_refresh_suggestion)"
+            print_severity "low" "$(i18n 'update.check_failed')"
+        elif (( src == 1 )); then
+            :   # no pass to give: update.no_security_source says why
         elif (( age > UPDATE_INDEX_STALE_DAYS )); then
             check_emit "update.index_stale" low failed \
                 desc="$(i18n 'update.index_stale_desc' "days=$age")" \
@@ -163,9 +182,7 @@ _update_audit_available() {
 
             sec_desc="$(i18n 'update.security_updates_count' "count=$security_count")"
 
-            local stale_days
-            stale_days=$(pkg_index_age_days)
-            if [[ -n "$stale_days" ]] && (( stale_days > UPDATE_INDEX_STALE_DAYS )); then
+            if [[ -n "$age" ]] && (( age > UPDATE_INDEX_STALE_DAYS )); then
                 severity="high"
             fi
         fi
@@ -308,46 +325,6 @@ _update_uu_pattern_matches() {
     done
 }
 
-# The package files in a global `apt-cache policy` ($1), one per line: the path
-# that names it in a version table, then its o, a, n, l, c and site, all
-# separated by \x1f, which unlike a tab keeps an empty field in its place.
-_update_apt_package_files() {
-    awk -v S=$'\x1f' '
-        function flush() {
-            if (key != "") print key S f["o"] S f["a"] S f["n"] S f["l"] S f["c"] S site
-            key = ""
-        }
-        /^Package files:/ { on = 1; next }
-        /^[^ ]/ { flush(); on = 0; next }
-        !on { next }
-        /^ -?[0-9]+ / { flush(); key = $0; sub(/^ -?[0-9]+ /, "", key); split("", f); site = ""; next }
-        /^     release / {
-            m = split(substr($0, 14), kv, ",")
-            for (i = 1; i <= m; i++) if (e = index(kv[i], "=")) f[substr(kv[i], 1, e - 1)] = substr(kv[i], e + 1)
-            next
-        }
-        /^     origin / { site = substr($0, 13); next }
-        END { flush() }
-    ' <<< "$1"
-}
-
-# The repository files of each package's versions, one "<package>\x1f<1 if the
-# version is the candidate, else 0>\x1f<path>" line each, from `apt-cache policy
-# <packages>` ($1). The dpkg status file records what is installed, no repository.
-_update_apt_version_files() {
-    awk -v S=$'\x1f' '
-        /^[^ ]/ { pkg = $0; sub(/:$/, "", pkg); cand = ""; iscand = 0; next }
-        /^  Candidate: / { cand = $2; next }
-        substr($0, 1, 5) == " *** " || (substr($0, 1, 5) == "     " && substr($0, 6, 1) != " ") {
-            v = substr($0, 6); sub(/ -?[0-9]+$/, "", v); iscand = (v == cand); next
-        }
-        substr($0, 1, 8) == "        " {
-            f = substr($0, 9); sub(/^-?[0-9]+ /, "", f)
-            if (f != "/var/lib/dpkg/status") print pkg S iscand S f
-        }
-    ' <<< "$1"
-}
-
 # Packages behind public listeners unattended-upgrade never updates, "<package> (<site>)"
 # per line ($1: an `apt-config dump`): no version from their candidate's origin (o=), the
 # stream updates arrive by, is in an allowed origin. Fails when sockets or apt cannot be read.
@@ -370,22 +347,22 @@ _update_uu_uncovered_services() {
     local policy versions
     policy=$(LC_ALL=C apt-cache policy 2>/dev/null) || return 1
     versions=$(LC_ALL=C apt-cache policy "${pkgs[@]}" 2>/dev/null) || return 1
-    versions=$(_update_apt_version_files "$versions")
+    versions=$(_distro_apt_version_files "$versions")
     mapfile -t patterns < <(_update_uu_patterns "$1")
 
     local -A files=() stream=() site_of=() covered=()
     local key rest p iscand f pat o a n l c site
     while IFS=$'\x1f' read -r key rest; do
         files["$key"]="$rest"
-    done < <(_update_apt_package_files "$policy")
+    done < <(_distro_apt_package_files "$policy")
     # The candidate's origins first: they decide which versions count.
-    while IFS=$'\x1f' read -r p iscand f; do
+    while IFS=$'\x1f' read -r p iscand _ f; do
         [[ -n "$p" && "$iscand" == 1 ]] || continue
         IFS=$'\x1f' read -r o a n l c site <<< "${files[$f]-}"
         stream["$p"]+=" $o "
         [[ -n "${site_of[$p]:-}" ]] || site_of["$p"]="$site"
     done <<< "$versions"
-    while IFS=$'\x1f' read -r p iscand f; do
+    while IFS=$'\x1f' read -r p iscand _ f; do
         [[ -n "$p" && -z "${covered[$p]:-}" ]] || continue
         IFS=$'\x1f' read -r o a n l c site <<< "${files[$f]-}"
         [[ "${stream[$p]:-}" == *" $o "* ]] || continue

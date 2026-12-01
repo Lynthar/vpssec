@@ -383,63 +383,89 @@ _kernel_ipv6_secure() {
 }
 
 # IPv6 firewall state for the audit: filtered | unfiltered | none | unknown. The
-# backend is fw_backend's answer, so this check and the ufw module agree. With no
-# firewall at all it is "none": one finding, ufw.not_installed / ufw.no_firewall.
+# backend is fw_backend's answer, so this check and the ufw module agree. With no IPv4
+# firewall either (none, or partial) it is "none": the ufw module's finding says it.
 _kernel_ipv6_firewall_check() {
     local rc=0
     fw_ipv6_filtered || rc=$?
     case "$rc" in
         0) echo "filtered" ;;
-        1) [[ "$(fw_backend 2>/dev/null)" == none ]] && echo "none" || echo "unfiltered" ;;
+        1) [[ "$(fw_backend 2>/dev/null)" =~ ^(none|partial)$ ]] && echo "none" || echo "unfiltered" ;;
         *) echo "unknown" ;;
     esac
 }
 
-# The hard core-size limit pam_limits gives every user: the last "*" entry of
-# type hard or "-", reading limits.conf and then limits.d/*.conf by name. A
-# soft limit caps nothing, since any process may raise it to the hard one.
-_kernel_core_hard_limit() {
-    local f files=()
+# The hard core-size limits pam_limits gives, as "<every user> <root>": the last "*"
+# and "root" entries of type hard or "-", reading limits.conf then limits.d/*.conf by
+# name. Debian's pam_limits applies no "*" entry to root. A soft limit caps nothing.
+_kernel_core_hard_limits() {
+    local f files=() debian=0
     [[ -f "$KERNEL_LIMITS_CONF" ]] && files+=("$KERNEL_LIMITS_CONF")
     for f in "$KERNEL_LIMITS_D"/*.conf; do
         [[ -f "$f" ]] && files+=("$f")
     done
     (( ${#files[@]} > 0 )) || return 0
-    awk '$1 == "*" && ($2 == "hard" || $2 == "-") && $3 == "core" { v = $4 }
-         END { print v }' "${files[@]}" 2>/dev/null
+    [[ "${VPSSEC_DISTRO_FAMILY:-}" == debian ]] && debian=1
+    awk -v debian="$debian" '($2 == "hard" || $2 == "-") && $3 == "core" {
+             if ($1 == "*") all = $4; else if ($1 == "root") root = $4 }
+         END { if (root == "" && !debian) root = all; print all, root }' "${files[@]}" 2>/dev/null
 }
 
-# pam_limits is configured and leaves the hard core limit above 0. The audit
-# and the fix both ask this, so the fix writes wherever the audit flags.
+# pam_limits is configured and leaves the hard core limit above 0 for a user or
+# for root. The audit and the fix both ask this, so the fix writes wherever the audit flags.
 _kernel_core_unlimited() {
     [[ -f "$KERNEL_LIMITS_CONF" || -d "$KERNEL_LIMITS_D" ]] \
-        && [[ "$(_kernel_core_hard_limit)" != "0" ]]
+        && [[ "$(_kernel_core_hard_limits)" != "0 0" ]]
 }
 
-# Check core dump settings
+# The program kernel.core_pattern pipes every dump to, as written; nothing when the
+# kernel writes dumps to a file itself. Fails when the pattern cannot be read.
+_kernel_core_pipe() {
+    local pattern prog=""
+    pattern=$(_kernel_get_sysctl kernel.core_pattern) || return 1
+    [[ "$pattern" == '|'* ]] && read -r prog _ <<<"${pattern#|}"
+    printf '%s\n' "$prog"
+}
+
+# Storage= as systemd-coredump reads it: its files and drop-ins merged in systemd's
+# order by systemd-analyze, the last assignment winning, "external" when none sets
+# it. Fails when systemd-analyze cannot show the configuration.
+_kernel_coredump_storage() {
+    local merged
+    merged=$(systemd-analyze --no-pager cat-config systemd/coredump.conf 2>/dev/null) || return 1
+    awk '/^[[:space:]]*Storage[[:space:]]*=/ { v = $0; sub(/^[^=]*=[[:space:]]*/, "", v); sub(/[[:space:]]+$/, "", v) }
+         END { print (v == "" ? "external" : v) }' <<<"$merged"
+}
+
+# Check core dump settings. kernel.core_pattern decides which ones matter: the
+# kernel ignores RLIMIT_CORE for a pipe, whose handler gets every dump. In a
+# container the pattern and fs.suid_dumpable are the host's, so the limits alone count.
 _kernel_check_core_dump() {
-    local issues=()
+    local issues=() pipe="" in_container=0 suid_dump storage
+    detect_container >/dev/null && in_container=1
 
-    # In a container fs.suid_dumpable is the host kernel's, which the
-    # container can neither change nor be judged by.
-    if ! detect_container >/dev/null; then
-        local suid_dump
-        suid_dump=$(_kernel_get_sysctl "fs.suid_dumpable")
-        if [[ "$suid_dump" != "0" ]]; then
-            issues+=("suid_dumpable=$suid_dump")
+    if (( ! in_container )) && ! pipe=$(_kernel_core_pipe); then
+        issues+=("core_pattern_unreadable")
+    elif [[ -z "$pipe" ]]; then
+        if (( ! in_container )); then
+            suid_dump=$(_kernel_get_sysctl "fs.suid_dumpable")
+            if [[ "$suid_dump" != "0" ]]; then
+                issues+=("suid_dumpable=$suid_dump")
+            fi
         fi
-    fi
-
-    _kernel_core_unlimited && issues+=("no_core_limit")
-
-    # Storage=none may live in the main coredump.conf OR a drop-in, which is
-    # where the fix writes it and how systemd merges. Read BOTH, or the audit
-    # keeps flagging a host the fix already handled.
-    if [[ -f "$KERNEL_COREDUMP_CONF" || -d "$KERNEL_COREDUMP_D" ]]; then
-        if ! grep -rqsE "^[[:space:]]*Storage=none" \
-                "$KERNEL_COREDUMP_CONF" "$KERNEL_COREDUMP_D/" 2>/dev/null; then
-            issues+=("systemd_coredump")
-        fi
+        _kernel_core_unlimited && issues+=("no_core_limit")
+    else
+        case "${pipe##*/}" in
+            apport) issues+=("apport") ;;
+            systemd-coredump)
+                if ! storage=$(_kernel_coredump_storage); then
+                    issues+=("coredump_storage_unknown")
+                elif [[ "$storage" != none ]]; then
+                    issues+=("systemd_coredump")
+                fi ;;
+            false|true) ;;   # exits unread: the dump is discarded
+            *) issues+=("core_pattern=|$pipe") ;;
+        esac
     fi
 
     echo "${issues[*]}"
@@ -451,7 +477,8 @@ _kernel_core_issue_text() {
     local tok out=() joined
     for tok in $1; do
         case "$tok" in
-            no_core_limit|systemd_coredump) out+=("$(i18n "kernel.core_issue_$tok")") ;;
+            no_core_limit|systemd_coredump|apport|core_pattern_unreadable|coredump_storage_unknown)
+                out+=("$(i18n "kernel.core_issue_$tok")") ;;
             *) out+=("$tok") ;;
         esac
     done
@@ -1625,15 +1652,17 @@ _kernel_fix_core_dump() {
     # Not limits.conf: pam_limits reads limits.d after it and the last entry
     # wins, so a vendor file there (Debian 13 ships `hard core infinity`) would
     # beat a line appended to it. 99- is read last; rollback deletes the file.
+    # root gets its own line: Debian's pam_limits applies no "*" entry to root.
     if _kernel_core_unlimited; then
         backup_file "$KERNEL_LIMITS_DROPIN" >/dev/null || return 1
-        write_file_atomic "$KERNEL_LIMITS_DROPIN" "* hard core 0"$'\n'
+        write_file_atomic "$KERNEL_LIMITS_DROPIN" "* hard core 0"$'\n'"root hard core 0"$'\n'
     fi
 
-    # The condition MUST mirror the audit's exactly: requiring the drop-in
-    # directory while the audit accepts either path means the fix writes
-    # nothing on a stock Debian host and claims success anyway.
-    if [[ -f "$KERNEL_COREDUMP_CONF" || -d "$KERNEL_COREDUMP_D" ]]; then
+    # Wherever systemd-coredump is installed or receives the dumps, which is where the
+    # audit judges its Storage; a stock Debian host has coredump.conf and no .d directory.
+    local pipe=""
+    pipe=$(_kernel_core_pipe) || pipe=""
+    if [[ -f "$KERNEL_COREDUMP_CONF" || -d "$KERNEL_COREDUMP_D" || "${pipe##*/}" == systemd-coredump ]]; then
         backup_mkdir "$KERNEL_COREDUMP_D" || return 1
         backup_file "$KERNEL_COREDUMP_DROPIN" >/dev/null || return 1
         write_file_atomic "$KERNEL_COREDUMP_DROPIN" '[Coredump]
@@ -1650,7 +1679,12 @@ ProcessSizeMax=0'
         return 0
     fi
 
-    print_warn "$(i18n 'kernel.core_dump_partial' "issues=$(_kernel_core_issue_text "$remaining")")"
+    # apport is the operator's to disable: the fix leaves a crash-reporting service alone.
+    if [[ " $remaining " == *" apport "* ]]; then
+        print_warn "$(i18n 'kernel.core_dump_apport_manual')"
+    else
+        print_warn "$(i18n 'kernel.core_dump_partial' "issues=$(_kernel_core_issue_text "$remaining")")"
+    fi
     log_warn "kernel.disable_core_dump: still unrestricted after fix: $remaining"
     return 1
 }

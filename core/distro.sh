@@ -169,6 +169,84 @@ _distro_apt_simulate_upgrade() {
         -o Dir::Log::Planner=/dev/null upgrade --with-new-pkgs
 }
 
+# The package files in a global `apt-cache policy` ($1), one per line: the path
+# that names it in a version table, then its o, a, n, l, c and site, all
+# separated by \x1f, which unlike a tab keeps an empty field in its place.
+_distro_apt_package_files() {
+    awk -v S=$'\x1f' '
+        function flush() {
+            if (key != "") print key S f["o"] S f["a"] S f["n"] S f["l"] S f["c"] S site
+            key = ""
+        }
+        /^Package files:/ { on = 1; next }
+        /^[^ ]/ { flush(); on = 0; next }
+        !on { next }
+        /^ -?[0-9]+ / { flush(); key = $0; sub(/^ -?[0-9]+ /, "", key); split("", f); site = ""; next }
+        /^     release / {
+            m = split(substr($0, 14), kv, ",")
+            for (i = 1; i <= m; i++) if (e = index(kv[i], "=")) f[substr(kv[i], 1, e - 1)] = substr(kv[i], e + 1)
+            next
+        }
+        /^     origin / { site = substr($0, 13); next }
+        END { flush() }
+    ' <<< "$1"
+}
+
+# Each package version's repository files from `apt-cache policy <packages>` ($1), one
+# "<package>\x1f<1 if candidate>\x1f<1 if newer than installed>\x1f<path>" line each; apt
+# lists versions newest first, so rows above *** are newer. dpkg's status file is no repository.
+_distro_apt_version_files() {
+    awk -v S=$'\x1f' '
+        /^[^ ]/ { pkg = $0; sub(/:$/, "", pkg); cand = ""; iscand = 0; above = 1; next }
+        /^  Candidate: / { cand = $2; next }
+        substr($0, 1, 5) == " *** " || (substr($0, 1, 5) == "     " && substr($0, 6, 1) != " ") {
+            if (substr($0, 1, 5) == " *** ") above = 0
+            v = substr($0, 6); sub(/ -?[0-9]+$/, "", v); iscand = (v == cand); newer = above; next
+        }
+        substr($0, 1, 8) == "        " {
+            f = substr($0, 9); sub(/^-?[0-9]+ /, "", f)
+            if (f != "/var/lib/dpkg/status") print pkg S iscand S newer S f
+        }
+    ' <<< "$1"
+}
+
+# The security suites among the package files of a global `apt-cache policy`
+# ($1), by path: an archive named *-security, or Debian's security label, which
+# its suites carried before Debian 11 named them <codename>/updates.
+_distro_apt_security_files() {
+    local key a l
+    while IFS=$'\x1f' read -r key _ a _ l _; do
+        if [[ "$a" == *-security || "$l" == Debian-Security ]]; then
+            printf '%s\n' "$key"
+        fi
+    done < <(_distro_apt_package_files "$1")
+}
+
+# Upgradable packages in a simulated upgrade ($1) with a security update pending:
+# some version newer than the installed one is in a security suite, whether or not
+# a newer one from -updates or a point release is the candidate (apt-check's count).
+_distro_apt_security_upgrades() {
+    local -a pkgs=()
+    mapfile -t pkgs < <(awk '/^Inst [^ ]* \[/ { print $2 }' <<< "$1")
+    if (( ${#pkgs[@]} == 0 )); then
+        echo 0
+        return 0
+    fi
+    local policy versions p newer f
+    local -A security=() hit=()
+    policy=$(LC_ALL=C apt-cache policy 2>/dev/null) || return 1
+    versions=$(LC_ALL=C apt-cache policy "${pkgs[@]}" 2>/dev/null) || return 1
+    while IFS= read -r f; do
+        security["$f"]=1
+    done < <(_distro_apt_security_files "$policy")
+    while IFS=$'\x1f' read -r p _ newer f; do
+        if [[ "$newer" == 1 && -n "${security[$f]:-}" ]]; then
+            hit["$p"]=1
+        fi
+    done < <(_distro_apt_version_files "$versions")
+    echo "${#hit[@]}"
+}
+
 # A cache-only dnf query (-C: a read-only audit must not refresh metadata),
 # with dnf's own logs sent to a throwaway directory instead of /var/log.
 # Returns dnf's status, so check-update's 100 ("updates exist") survives.
@@ -231,11 +309,8 @@ pkg_security_update_count() {
     local n out
     case "$VPSSEC_PKG_MGR" in
         apt)
-            # Anchored on "^Inst " because apt prints Inst and Conf per
-            # package. "security" must appear inside the origin parenthetical,
-            # so a package merely NAMED *security* is not counted.
             out=$(_distro_apt_simulate_upgrade 2>/dev/null) || return 1
-            n=$(grep -ciE '^Inst [^ ]* \[.*\(.*security' <<<"$out") || n=0
+            n=$(_distro_apt_security_upgrades "$out") || return 1
             ;;
         dnf)
             # Installed packages with a pending security update. Not updateinfo:
@@ -248,6 +323,19 @@ pkg_security_update_count() {
         *) return 1 ;;
     esac
     echo "${n:-0}"
+}
+
+# Whether the package sources carry a security suite: 0 they do, 1 they do not,
+# 2 no answer (the query failed, nothing was ever fetched to look at, or a package
+# manager other than apt, whose sources have no such suite to name).
+pkg_security_source() {
+    local policy
+    [[ "$VPSSEC_PKG_MGR" == apt ]] || return 2
+    policy=$(LC_ALL=C apt-cache policy 2>/dev/null) || return 2
+    [[ -z "$(_distro_apt_security_files "$policy")" ]] || return 0
+    _distro_apt_package_files "$policy" \
+        | awk -F $'\x1f' '$1 != "/var/lib/dpkg/status" { n++ } END { exit !n }' || return 2
+    return 1
 }
 
 # Newest mtime among the files a find yields; prints nothing when there are
@@ -265,10 +353,12 @@ _distro_newest_mtime() {
     [[ -n "$newest" ]] && echo "$newest"
 }
 
-# Where apt keeps its index and apt-daily its success stamp. Variables rather
-# than literals so the age predicate below is reachable from a test.
+# Where apt keeps its index, and the stamps a refresh leaves: Ubuntu's update-notifier
+# hook writes update-success-stamp, apt-daily update-stamp. Variables rather than
+# literals so the age predicate below is reachable from a test.
 DISTRO_APT_LISTS="${DISTRO_APT_LISTS:-/var/lib/apt/lists}"
 DISTRO_APT_STAMP="${DISTRO_APT_STAMP:-/var/lib/apt/periodic/update-success-stamp}"
+DISTRO_APT_DAILY_STAMP="${DISTRO_APT_DAILY_STAMP:-/var/lib/apt/periodic/update-stamp}"
 
 # How many days since the package index was last refreshed, or empty if
 # we cannot tell. Used as an "is the operator paying attention" signal.
@@ -276,11 +366,13 @@ pkg_index_age_days() {
     local mtime="" now age
     case "$VPSSEC_PKG_MGR" in
         apt)
-            # The stamp is apt-daily's alone; a manual `apt-get update` refreshes
-            # only lists/, where InRelease changes with every archive publish.
-            mtime=$(_distro_newest_mtime find "$DISTRO_APT_STAMP" "$DISTRO_APT_LISTS" \
-                -maxdepth 1 -type f \( -path "$DISTRO_APT_STAMP" \
-                -o -name '*Release' -o -name '*Packages*' \))
+            # No index at all was never refreshed, whatever a stamp says.
+            [[ -n "$(find "$DISTRO_APT_LISTS" -maxdepth 1 -type f \( -name '*Release' \
+                -o -name '*Packages*' \) -print -quit 2>/dev/null)" ]] || return 0
+            # A list file keeps its archive's publish time, not the fetch's. Every
+            # `apt-get update` rewrites lists/partial, one whose fetches failed too.
+            mtime=$(_distro_newest_mtime find "$DISTRO_APT_STAMP" "$DISTRO_APT_DAILY_STAMP" \
+                "$DISTRO_APT_LISTS/partial" -maxdepth 0)
             ;;
         dnf)
             # Newest cache metadata under the dnf cache tree.
@@ -833,43 +925,136 @@ fw_ufw_ipv6_on() {
 # in its defaults. Empty when none is named.
 fw_ufw_sysctl_file() { fw_ufw_default IPT_SYSCTL; }
 
-# True when an nft input hook (ruleset on stdin) can drop: a drop/reject policy
-# or verdict, a queue, or a jump into a chain; fail2ban, ufw (emptied while off)
-# and tailscale chains are no firewall. $1 = ip6: only ip6/inet tables count.
+# With IPV6 off, ufw drops all IPv6 (policies DROP, loopback alone admitted) each time it starts
+# wherever `ip6tables -L INPUT -n` works, and filters no IPv6 where that fails. $1 = now: that
+# drop is also in force, the INPUT policy DROP.
+fw_ufw_ipv6_dropped() {
+    local out
+    out=$(ip6tables -L INPUT -n 2>/dev/null) || return 1
+    [[ "${1:-}" != now || "$out" == "Chain INPUT (policy DROP"* ]]
+}
+
+# Chains walked as netfilter walks them, for the two classifiers below: walk(c) follows chain c's
+# rules in order (nrules[c]; verb, uncond, target per rule) to "drop", "accept", or "" when the
+# packet falls off its end. A drop that only some packets reach sets `some` instead.
+_FW_AWK_WALK='
+function walk(c, depth,    i, r, v) {
+    if (depth > 8) { some = 1; return "" }
+    for (i = 1; i <= nrules[c]; i++) {
+        v = verb[c, i]
+        if (v == "jump" || v == "goto") {
+            if (!(target[c, i] in nrules)) { some = 1; continue }
+            r = walk(target[c, i], depth + 1)
+            if (!uncond[c, i]) { if (r == "drop") some = 1; continue }
+            if (r != "" || v == "goto") return r
+        } else if (v == "queue") {
+            some = 1
+            if (uncond[c, i]) return "accept"
+        } else if (!uncond[c, i]) {
+            if (v == "drop") some = 1
+        } else if (v == "return") {
+            return ""
+        } else if (v != "") {
+            return v
+        }
+    }
+    return ""
+}'
+
+# How nft's input hooks (ruleset on stdin) treat a packet no rule admits: 0 dropped (drop policy,
+# or an unconditional drop or reject reached), 2 only some dropped, 1 none. $1 = ip6: ip6 and inet
+# tables count, else ip and inet. fail2ban's table, ufw's and tailscale's chains are no firewall.
 _fw_nft_input_filters() {
-    awk -v v6="${1:-}" '
+    FAM="${1:-ip}" awk "$_FW_AWK_WALK"'
         /^[ \t]*table[ \t]/ {
-            f2b = ($0 ~ /[ \t]f2b-table[ \t]*[{]/)
-            other = (v6 != "" && $2 != "inet" && $2 != "ip6")
+            skip = ($3 == "f2b-table" || ($2 != "inet" && $2 != ENVIRON["FAM"]))
+            tbl = $2 " " $3
+            cur = ""
             next
         }
-        /^[ \t]*chain[ \t]/ { input = 0; next }
-        /hook[ \t]+input/ {
-            input = !f2b && !other
-            if (input && $0 ~ /policy[ \t]+(drop|reject)/) f = 1
+        /^[ \t]*chain[ \t]/ {
+            cur = skip ? "" : tbl SUBSEP $2
+            if (cur != "") nrules[cur] += 0
             next
         }
-        /^[ \t]*[}][ \t]*$/ { input = 0; next }
-        !input { next }
+        cur == "" { next }
+        /^[ \t]*[}][ \t]*$/ { cur = ""; next }
+        /^[ \t]*type[ \t]/ {
+            if ($0 ~ /hook[ \t]+input/) base[cur] = ($0 ~ /policy[ \t]+drop/) ? "drop" : "accept"
+            next
+        }
         /(jump|goto)[ \t]+(f2b-|ufw6?-|ts-)/ { next }
-        tolower($0) ~ /(^|[^a-z_-])(drop|reject|queue|jump|goto)([^a-z_-]|$)/ { f = 1 }
-        END { exit !f }
+        {
+            # The rule without what matches nothing: a comment, a counter, a log statement.
+            r = $0
+            gsub(/comment "[^"]*"|counter( packets [0-9]+ bytes [0-9]+)?/, "", r)
+            gsub(/log( (prefix "[^"]*"|level [a-z]+|flags [a-z,]+|group [0-9]+|snaplen [0-9]+|queue-threshold [0-9]+))*/, "", r)
+            gsub(/^[ \t]+|[ \t]+$/, "", r)
+            n = ++nrules[cur]
+            uncond[cur, n] = 1
+            if (r ~ /^(drop|reject( with .*)?|xt target "REJECT")$/) verb[cur, n] = "drop"
+            else if (r == "accept" || r == "return") verb[cur, n] = r
+            else if (r ~ /^queue( |$)/) verb[cur, n] = "queue"
+            else if (r ~ /^(jump|goto)[ \t]+[^ \t]+$/) {
+                split(r, w, /[ \t]+/)
+                verb[cur, n] = w[1]
+                target[cur, n] = tbl SUBSEP w[2]
+            } else {
+                uncond[cur, n] = 0
+                if (match(r, /(^|[ \t])(jump|goto)[ \t]+[^ \t;,}]+/)) {
+                    j = substr(r, RSTART, RLENGTH)
+                    sub(/^[ \t]+/, "", j)
+                    split(j, w, /[ \t]+/)
+                    verb[cur, n] = w[1]
+                    target[cur, n] = tbl SUBSEP w[2]
+                } else if (tolower(r) ~ /(^|[^a-z_-])(drop|reject|queue)([^a-z_-]|$)/) verb[cur, n] = "drop"
+            }
+        }
+        END {
+            for (c in base) {
+                r = walk(c, 0)
+                if (r == "") r = base[c]
+                if (r == "drop") exit 0
+            }
+            rc = some ? 2 : 1
+            exit rc
+        }
     '
 }
 
-# The same question, of `iptables -S INPUT` on stdin. A rule filters when its
-# target can drop: DROP, REJECT, a queue, or a chain other than those above.
+# The same answer from `iptables -S` (or ip6tables) on stdin, for its INPUT chain. Jumps into
+# fail2ban, ufw and tailscale chains are skipped, as above.
 _fw_iptables_input_filters() {
-    awk '
-        /^-P INPUT (DROP|REJECT)/ { f = 1; next }
-        !/^-A INPUT / { next }
+    awk "$_FW_AWK_WALK"'
+        $1 == "-P" && $2 == "INPUT" { policy = $3; next }
+        $1 == "-N" { nrules[$2] += 0; next }
+        $1 != "-A" { next }
         {
-            t = ""
-            for (i = 1; i < NF; i++) if ($i == "-j" || $i == "-g") t = $(i + 1)
-            if (t == "" || t ~ /^(f2b-|ufw6?-|ts-)/) next
-            if (t !~ /^(ACCEPT|RETURN|LOG|NFLOG|ULOG|MARK|CONNMARK|CT|TRACE|AUDIT|SET|CLASSIFY|TCPMSS)$/) f = 1
+            # A comment matches nothing: a rule with only that before its target is unconditional.
+            r = $0
+            gsub(/ -m comment --comment ("[^"]*"|[^ ]+)/, "", r)
+            k = split(r, f, " ")
+            i = 3
+            while (i < k && f[i] != "-j" && f[i] != "-g") i++
+            t = (i < k) ? f[i + 1] : ""
+            if (t ~ /^(f2b-|ufw6?-|ts-)/) next
+            n = ++nrules[$2]
+            uncond[$2, n] = (i == 3)
+            if (t == "DROP" || t == "REJECT") verb[$2, n] = "drop"
+            else if (t == "ACCEPT") verb[$2, n] = "accept"
+            else if (t == "RETURN") verb[$2, n] = "return"
+            else if (t ~ /^(NF)?QUEUE$/) verb[$2, n] = "queue"
+            else if (t != "" && t !~ /^(LOG|NFLOG|ULOG|MARK|CONNMARK|CT|TRACE|AUDIT|SET|CLASSIFY|TCPMSS)$/) {
+                verb[$2, n] = (f[i] == "-g") ? "goto" : "jump"
+                target[$2, n] = t
+            }
         }
-        END { exit !f }
+        END {
+            r = walk("INPUT", 0)
+            if (r == "") r = (policy == "DROP") ? "drop" : "accept"
+            rc = (r == "drop") ? 0 : (some ? 2 : 1)
+            exit rc
+        }
     '
 }
 
@@ -878,11 +1063,11 @@ _fw_firewalld_installed() {
     command -v firewall-cmd >/dev/null 2>&1
 }
 
-# Active firewall backend: ufw|firewalld|nftables|iptables|none, first match in
-# that order; nftables/iptables count only while their input hook filters. A
-# failed query with nothing found returns 1 and prints nothing, never "none".
+# Active firewall backend, the first of ufw|firewalld|nftables|iptables found; nftables and iptables
+# only while their input hook drops what no rule admits. Else partial (rules drop only some packets)
+# or none. A failed query with no backend found returns 1 and prints nothing, never "none".
 fw_backend() {
-    local out failed=0
+    local out failed=0 some=0 rc
     # LC_ALL=C: ufw gettext-translates "Status: active" under a non-C locale
     # (e.g. zh_CN "状态： 激活"); without it an active UFW is misdetected and
     # the probe falls through to "nftables" (ufw's chains make nft non-empty).
@@ -904,25 +1089,32 @@ fw_backend() {
     fi
     if check_command nft; then
         if out=$(nft list ruleset 2>/dev/null); then
-            _fw_nft_input_filters <<<"$out" && { echo "nftables"; return 0; }
+            rc=0
+            _fw_nft_input_filters <<<"$out" || rc=$?
+            (( rc == 0 )) && { echo "nftables"; return 0; }
+            (( rc == 2 )) && some=1
         else
             failed=1
         fi
     fi
     if check_command iptables; then
-        if out=$(iptables -S INPUT 2>/dev/null); then
-            _fw_iptables_input_filters <<<"$out" && { echo "iptables"; return 0; }
+        if out=$(iptables -S 2>/dev/null); then
+            rc=0
+            _fw_iptables_input_filters <<<"$out" || rc=$?
+            (( rc == 0 )) && { echo "iptables"; return 0; }
+            (( rc == 2 )) && some=1
         else
             failed=1
         fi
     fi
     (( failed == 0 )) || return 1
+    (( some == 0 )) || { echo "partial"; return 0; }
     echo "none"
 }
 
-# Is IPv6 input filtered: 0 yes, 1 no, 2 cannot tell. Built on fw_backend: ufw
-# filters IPv6 only with IPV6=yes and firewalld covers both stacks; otherwise
-# an ip6/inet input hook, or ip6tables' own INPUT chain, has to filter.
+# Is IPv6 input filtered: 0 yes, 1 no, 2 cannot tell. Built on fw_backend: ufw filters IPv6 by
+# rule with IPV6=yes, firewalld covers both stacks; otherwise, ufw's drop of all IPv6 included,
+# an ip6/inet input hook or ip6tables' INPUT has to drop what no rule admits.
 fw_ipv6_filtered() {
     local backend out failed=0
     backend=$(fw_backend) || return 2
@@ -930,7 +1122,7 @@ fw_ipv6_filtered() {
         ufw)
             [[ -r "$DISTRO_UFW_DEFAULTS" ]] || return 2
             fw_ufw_ipv6_on && return 0
-            return 1 ;;
+            ;;
         firewalld) return 0 ;;
     esac
     if check_command nft; then
@@ -941,7 +1133,7 @@ fw_ipv6_filtered() {
         fi
     fi
     if command -v ip6tables >/dev/null 2>&1; then
-        if out=$(ip6tables -S INPUT 2>/dev/null); then
+        if out=$(ip6tables -S 2>/dev/null); then
             _fw_iptables_input_filters <<<"$out" && return 0
         else
             failed=1

@@ -1,0 +1,9 @@
+# Mutation cases: tests/test_fix_ufw.bats against core/distro.sh.
+# mutate-suite: core/distro.sh tests/test_fix_ufw.bats
+#
+# fw_ufw_ipv6_dropped as ufw.enable asks it, before ufw is up: where ip6tables lists INPUT,
+# ufw will drop all IPv6 once started, whatever the policy reads now.
+
+run_case "ufw-ipv6-drop/policy-required-before-start" 1 \
+    '    [[ "${1:-}" != now || "$out" == "Chain INPUT (policy DROP"* ]]' \
+    '    [[ "$out" == "Chain INPUT (policy DROP"* ]]'

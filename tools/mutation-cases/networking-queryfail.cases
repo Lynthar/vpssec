@@ -5,8 +5,13 @@
 # never as "no promiscuous interfaces" or as no listener check at all.
 
 run_case "promisc/ip-failure-reads-none" 1 \
-    '    links=$(ip -o link show 2>/dev/null) || return 1' \
-    '    links=$(ip -o link show 2>/dev/null) || true'
+    '    links=$(ip -d -o link show 2>/dev/null) || return 1' \
+    '    links=$(ip -d -o link show 2>/dev/null) || true'
+
+# An ip that prints no promiscuity count: its PROMISC flag still counts.
+run_case "promisc/flag-unread" 1 \
+    "    awk -F': ' '/ promiscuity [1-9]|[<,]PROMISC[,>]/ && !/ bridge_slave / {print \$2}' <<<\"\$links\" \\" \
+    "    awk -F': ' '/ promiscuity [1-9]/ && !/ bridge_slave / {print \$2}' <<<\"\$links\" \\"
 
 run_case "promisc/failure-not-reported" 1 \
     '    if ! promisc=$(_net_promiscuous_interfaces); then' \

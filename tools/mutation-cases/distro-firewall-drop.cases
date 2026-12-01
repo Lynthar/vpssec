@@ -1,0 +1,227 @@
+# Mutation cases: tests/test_ufw_no_firewall.bats against core/distro.sh.
+# mutate-suite: core/distro.sh tests/test_ufw_no_firewall.bats
+#
+# A ruleset is a firewall only when its input hook drops what no rule admits: a drop policy, or an
+# unconditional drop or reject reached through the chain and the chains it jumps into. Rules that
+# drop only some packets are "partial". Each case blurs one of those lines.
+# The depth cap itself is not removed here: the mutant recurses until gawk is OOM-killed.
+
+# ---- walk: following a chain as netfilter does ----
+
+run_case "walk/self-loop-reads-none" 1 \
+    '    if (depth > 8) { some = 1; return "" }' \
+    '    if (depth > 8) { return "" }'
+
+run_case "walk/unseen-chain-reads-none" 1 \
+    '            if (!(target[c, i] in nrules)) { some = 1; continue }' \
+    '            if (!(target[c, i] in nrules)) { continue }'
+
+run_case "walk/conditional-jump-drops-nothing" 1 \
+    '            if (!uncond[c, i]) { if (r == "drop") some = 1; continue }' \
+    '            if (!uncond[c, i]) { continue }'
+
+run_case "walk/conditional-jump-drops-all" 1 \
+    '            if (!uncond[c, i]) { if (r == "drop") some = 1; continue }' \
+    '            if (0) { if (r == "drop") some = 1; continue }'
+
+run_case "walk/goto-comes-back" 1 \
+    '            if (r != "" || v == "goto") return r' \
+    '            if (r != "") return r'
+
+run_case "walk/jump-verdict-lost" 1 \
+    '            if (r != "" || v == "goto") return r' \
+    '            if (v == "goto") return r'
+
+run_case "walk/queue-drops-nothing" 1 \
+    '            some = 1' \
+    '            some = some'
+
+run_case "walk/queue-hands-on" 1 \
+    '            if (uncond[c, i]) return "accept"' \
+    '            if (0) return "accept"'
+
+run_case "walk/conditional-drop-ignored" 1 \
+    '            if (v == "drop") some = 1' \
+    '            if (0) some = 1'
+
+run_case "walk/return-accepts" 1 \
+    '            return ""' \
+    '            return "accept"'
+
+run_case "walk/verdict-lost" 1 \
+    '            return v' \
+    '            return ""'
+
+# ---- iptables -S ----
+
+run_case "ipt/policy-ignored" 1 \
+    '        $1 == "-P" && $2 == "INPUT" { policy = $3; next }' \
+    '        $1 == "-P" && $2 == "INPUT" { next }'
+
+run_case "ipt/empty-chain-unseen" 1 \
+    '        $1 == "-N" { nrules[$2] += 0; next }' \
+    '        $1 == "-N" { next }'
+
+run_case "ipt/comment-is-a-condition" 1 \
+    '            gsub(/ -m comment --comment ("[^"]*"|[^ ]+)/, "", r)' \
+    '            gsub(/NOMATCH/, "", r)'
+
+run_case "ipt/goto-target-unread" 1 \
+    '            while (i < k && f[i] != "-j" && f[i] != "-g") i++' \
+    '            while (i < k && f[i] != "-j") i++'
+
+run_case "ipt/every-rule-unconditional" 1 \
+    '            uncond[$2, n] = (i == 3)' \
+    '            uncond[$2, n] = 1'
+
+run_case "ipt/no-rule-unconditional" 1 \
+    '            uncond[$2, n] = (i == 3)' \
+    '            uncond[$2, n] = 0'
+
+run_case "ipt/reject-unread" 1 \
+    '            if (t == "DROP" || t == "REJECT") verb[$2, n] = "drop"' \
+    '            if (t == "DROP") verb[$2, n] = "drop"'
+
+run_case "ipt/accept-unread" 1 \
+    '            else if (t == "ACCEPT") verb[$2, n] = "accept"' \
+    '            else if (0) verb[$2, n] = "accept"'
+
+run_case "ipt/return-unread" 1 \
+    '            else if (t == "RETURN") verb[$2, n] = "return"' \
+    '            else if (0) verb[$2, n] = "return"'
+
+run_case "ipt/queue-unread" 1 \
+    '            else if (t ~ /^(NF)?QUEUE$/) verb[$2, n] = "queue"' \
+    '            else if (0) verb[$2, n] = "queue"'
+
+run_case "ipt/log-is-a-chain" 1 \
+    '            else if (t != "" && t !~ /^(LOG|NFLOG|ULOG|MARK|CONNMARK|CT|TRACE|AUDIT|SET|CLASSIFY|TCPMSS)$/) {' \
+    '            else if (t != "") {'
+
+run_case "ipt/goto-read-as-jump" 1 \
+    '                verb[$2, n] = (f[i] == "-g") ? "goto" : "jump"' \
+    '                verb[$2, n] = "jump"'
+
+run_case "ipt/policy-unused" 1 \
+    '            if (r == "") r = (policy == "DROP") ? "drop" : "accept"' \
+    '            if (r == "") r = "accept"'
+
+run_case "ipt/partial-reads-none" 1 \
+    '            rc = (r == "drop") ? 0 : (some ? 2 : 1)' \
+    '            rc = (r == "drop") ? 0 : 1'
+
+# ---- nft list ruleset ----
+
+run_case "nft/ip6-table-filters-ipv4" 1 \
+    '            skip = ($3 == "f2b-table" || ($2 != "inet" && $2 != ENVIRON["FAM"]))' \
+    '            skip = ($3 == "f2b-table")'
+
+run_case "nft/skipped-table-read" 1 \
+    '            cur = skip ? "" : tbl SUBSEP $2' \
+    '            cur = tbl SUBSEP $2'
+
+run_case "nft/empty-chain-unseen" 1 \
+    '            if (cur != "") nrules[cur] += 0' \
+    '            if (0) nrules[cur] += 0'
+
+run_case "nft/chain-never-closes" 1 \
+    '        /^[ \t]*[}][ \t]*$/ { cur = ""; next }' \
+    '        /^NOMATCH$/ { cur = ""; next }'
+
+run_case "nft/policy-ignored" 1 \
+    '            if ($0 ~ /hook[ \t]+input/) base[cur] = ($0 ~ /policy[ \t]+drop/) ? "drop" : "accept"' \
+    '            if ($0 ~ /hook[ \t]+input/) base[cur] = "accept"'
+
+run_case "nft/no-input-hook" 1 \
+    '            if ($0 ~ /hook[ \t]+input/) base[cur] = ($0 ~ /policy[ \t]+drop/) ? "drop" : "accept"' \
+    '            if (0) base[cur] = ($0 ~ /policy[ \t]+drop/) ? "drop" : "accept"'
+
+run_case "nft/counter-is-a-condition" 1 \
+    '            gsub(/comment "[^"]*"|counter( packets [0-9]+ bytes [0-9]+)?/, "", r)' \
+    '            gsub(/NOMATCH/, "", r)'
+
+run_case "nft/log-is-a-condition" 1 \
+    '            gsub(/log( (prefix "[^"]*"|level [a-z]+|flags [a-z,]+|group [0-9]+|snaplen [0-9]+|queue-threshold [0-9]+))*/, "", r)' \
+    '            gsub(/NOMATCH/, "", r)'
+
+run_case "nft/indent-is-a-condition" 1 \
+    '            gsub(/^[ \t]+|[ \t]+$/, "", r)' \
+    '            gsub(/NOMATCH/, "", r)'
+
+run_case "nft/no-rule-unconditional" 1 \
+    '            uncond[cur, n] = 1' \
+    '            uncond[cur, n] = 0'
+
+run_case "nft/reject-unread" 1 \
+    '            if (r ~ /^(drop|reject( with .*)?|xt target "REJECT")$/) verb[cur, n] = "drop"' \
+    '            if (r ~ /^(drop|xt target "REJECT")$/) verb[cur, n] = "drop"'
+
+run_case "nft/xt-reject-unread" 1 \
+    '            if (r ~ /^(drop|reject( with .*)?|xt target "REJECT")$/) verb[cur, n] = "drop"' \
+    '            if (r ~ /^(drop|reject( with .*)?)$/) verb[cur, n] = "drop"'
+
+run_case "nft/accept-unread" 1 \
+    '            else if (r == "accept" || r == "return") verb[cur, n] = r' \
+    '            else if (0) verb[cur, n] = r'
+
+run_case "nft/queue-unread" 1 \
+    '            else if (r ~ /^queue( |$)/) verb[cur, n] = "queue"' \
+    '            else if (0) verb[cur, n] = "queue"'
+
+run_case "nft/jump-read-as-conditional" 1 \
+    '            else if (r ~ /^(jump|goto)[ \t]+[^ \t]+$/) {' \
+    '            else if (0) {'
+
+run_case "nft/goto-read-as-jump" 1 \
+    '                verb[cur, n] = w[1]' \
+    '                verb[cur, n] = "jump"'
+
+run_case "nft/jump-target-out-of-table" 1 \
+    '                target[cur, n] = tbl SUBSEP w[2]' \
+    '                target[cur, n] = w[2]'
+
+run_case "nft/conditional-read-as-unconditional" 1 \
+    '                uncond[cur, n] = 0' \
+    '                uncond[cur, n] = 1'
+
+run_case "nft/conditional-jump-unread" 1 \
+    '                if (match(r, /(^|[ \t])(jump|goto)[ \t]+[^ \t;,}]+/)) {' \
+    '                if (0) {'
+
+run_case "nft/conditional-jump-misparsed" 1 \
+    '                    sub(/^[ \t]+/, "", j)' \
+    '                    j = j'
+
+run_case "nft/conditional-drop-unread" 1 \
+    '                } else if (tolower(r) ~ /(^|[^a-z_-])(drop|reject|queue)([^a-z_-]|$)/) verb[cur, n] = "drop"' \
+    '                } else if (0) verb[cur, n] = "drop"'
+
+run_case "nft/policy-unused" 1 \
+    '                if (r == "") r = base[c]' \
+    '                if (0) r = base[c]'
+
+run_case "nft/drop-not-final" 1 \
+    '                if (r == "drop") exit 0' \
+    '                if (0) exit 0'
+
+run_case "nft/partial-reads-none" 1 \
+    '            rc = some ? 2 : 1' \
+    '            rc = 1'
+
+# ---- fw_backend: the answer ----
+
+run_case "backend/nft-partial-dropped" 1 \
+    '            (( rc == 2 )) && some=1' \
+    '            :'
+
+run_case "backend/iptables-partial-dropped" 2 \
+    '            (( rc == 2 )) && some=1' \
+    '            :'
+
+run_case "backend/partial-reads-none" 1 \
+    '    (( some == 0 )) || { echo "partial"; return 0; }' \
+    '    :'
+
+run_case "backend/input-chain-alone" 1 \
+    '        if out=$(iptables -S 2>/dev/null); then' \
+    '        if out=$(iptables -S INPUT 2>/dev/null); then'

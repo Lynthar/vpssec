@@ -156,7 +156,9 @@ usermod -s /sbin/nologin <账户名>
 ### 4. sudo 配置安全检测
 
 **检测内容**: 按 sudo 自己的读法展开 `/etc/sudoers` 与它 `@includedir` 进来的文件，
-找出免密授权：带 `NOPASSWD` 的规则，以及 `Defaults !authenticate`
+找出免密授权：带 `NOPASSWD` 的规则，以及 `Defaults !authenticate`。报告里每条只写文件、给谁、
+命令的路径（如 `/etc/sudoers.d/90-cloud-init-users: ubuntu NOPASSWD: ALL`），命令参数不出现，
+参数里写着口令之类时也不会进报告；要看全文，去那个文件里看
 
 **为什么重要**: NOPASSWD 允许用户无需输入密码即可执行 sudo 命令，降低了安全性
 
@@ -573,14 +575,19 @@ sysctl -a 2>/dev/null | grep -E 'ipv6\.conf\..*\.(accept_ra|accept_redirects) '
 
 ### 4. 核心转储(Core Dump)检测
 
-**检测内容**: 检查是否限制了核心转储：`fs.suid_dumpable` 为 0（容器里它归宿主机，这里不判，
-列进宿主机参数那一条、不计分）；
-`limits.conf` 与 `limits.d/*.conf` 按 pam_limits 的顺序读下来，最后一条 `*` 的硬限制
-（`hard` 或 `-`）是 0，只设 `soft` 不算；systemd-coredump 设了 `Storage=none`（主配置或 drop-in 均可）
+**检测内容**: 先读 `kernel.core_pattern`，看转储交给谁，再按交给谁来判是否限制了核心转储：
+- 内核自己写文件（不以 `|` 开头）：`fs.suid_dumpable` 为 0，且 `limits.conf` 与 `limits.d/*.conf`
+  按 pam_limits 的顺序读下来，所有用户与 root 的硬限制（`hard` 或 `-`）都是 0，只设 `soft` 不算。
+  Debian / Ubuntu 的 pam_limits 不把 `*` 用到 root 身上，root 要单写一行 `root hard core 0`
+- 管道给 systemd-coredump：只看它合并后的 `Storage=`（`systemd-analyze cat-config systemd/coredump.conf`，
+  后读的 drop-in 压过先读的）是不是 `none`。管道下内核不管 core 的大小限制，限制写了也拦不住
+- 管道给 apport（Ubuntu 默认）：报「apport 在收转储」。apport 每次启动都把 `fs.suid_dumpable` 改回 2
+- 容器里 `core_pattern` 与 `fs.suid_dumpable` 都归宿主机，这里只判大小限制
 
 **为什么重要**: 核心转储可能包含敏感信息（密码、密钥等）
 
-**自动修复**: `kernel.disable_core_dump`（安全）
+**自动修复**: `kernel.disable_core_dump`（安全）。写内核参数、limits.d 与 systemd-coredump 的 drop-in；
+不碰 apport：apport 在收转储时修复照写这些文件，然后退 1，提示你自己停用 apport（下面第 4 步）
 
 **修复方法**:
 ```bash
@@ -589,7 +596,7 @@ echo "fs.suid_dumpable = 0" >> /etc/sysctl.d/99-security.conf
 systemctl restart systemd-sysctl
 
 # 2. limits.d（排在最后读，压过 Debian 13 自带的 10-coredump-debian.conf）
-echo "* hard core 0" > /etc/security/limits.d/99-core.conf
+printf '* hard core 0\nroot hard core 0\n' > /etc/security/limits.d/99-core.conf
 
 # 3. systemd (如果使用)
 mkdir -p /etc/systemd/coredump.conf.d
@@ -598,6 +605,10 @@ cat > /etc/systemd/coredump.conf.d/disable.conf << 'EOF'
 Storage=none
 ProcessSizeMax=0
 EOF
+
+# 4. Ubuntu：停用 apport（它会接管 core_pattern，重启后又把 suid_dumpable 改回 2）
+sed -i 's/^enabled=1/enabled=0/' /etc/default/apport
+systemctl disable --now apport
 ```
 
 ---
@@ -665,7 +676,10 @@ sudo vpssec audit --include=kernel
 - SUID 文件以文件所有者权限运行
 - 恶意的 SUID 文件可能被用于权限提升
 
-**通过条件**: 仅存在系统标准的 SUID/SGID 文件
+**通过条件**: 仅存在系统标准的 SUID/SGID 文件。软件包自带的文件一般照认；Debian / Ubuntu 的 dpkg
+不记文件权限，查不出谁给包里的程序加了 s 位，所以 shell、解释器、编辑器、`find` / `cp` / `env` 这类
+拿到 s 位就能直接给出 root 的程序（照 GTFOBins 列了一张表）带 s 位一律报，不管是不是包里的；
+用 `dpkg-statoverride` 登记过、属主与权限和登记一致的照认
 
 **自动修复**: 无（仅告警）
 
@@ -818,10 +832,11 @@ crontab -e  # 编辑并删除可疑行
 
 ### 1. 防火墙状态检测
 
-**检测内容**: 先问主机上有没有防火墙**真的在过滤入站**——UFW、firewalld、nftables、
-iptables 都算；只有 fail2ban、Tailscale 自己的链，或者「默认放行、规则也全是放行」的规则集，
-不算在过滤。是 UFW 的话，再往下查它的默认策略、SSH 规则、宽松规则与 IPv6 设置；
-是别的防火墙就到此为止
+**检测内容**: 先问主机上有没有防火墙**默认丢弃入站**——UFW、firewalld 都算；nftables、iptables
+要么默认策略是丢弃，要么入站链（连同它无条件跳进的自定义链）走到底有一条不带匹配条件的 DROP / REJECT，
+才算。fail2ban、Tailscale 自己的链不算；只封几个 IP、禁 ping、CrowdSec / sshguard 黑名单这类只丢一部分包的
+规则集也不算，报「入站规则只丢弃部分流量」（不计分），接着照没有防火墙处理：报未启用或未安装 UFW，给出相应修复。
+是 UFW 的话，再往下查它的默认策略、SSH 规则、宽松规则与 IPv6 设置；是别的防火墙就到此为止
 
 **为什么重要**: 防火墙是网络安全的第一道防线
 
@@ -829,7 +844,9 @@ iptables 都算；只有 fail2ban、Tailscale 自己的链，或者「默认放�
 装 UFW 要是得先卸掉别的包（Debian 的 ufw 与 `iptables-persistent` 冲突，后者连同开机加载已存规则
 的 `netfilter-persistent` 会被一并卸掉），`ufw.install` 什么都不装，只报出会被卸掉的包；所有装包的
 修复都这样，vpssec 从不替你卸软件包。`ufw.enable` 启用之前先让 sshd 监听的**每一个**端口都有对全网的放行，
-IPv4、IPv6 两份规则库分开看，缺哪族补哪族（`/etc/default/ufw` 不是 `IPV6=yes` 时 UFW 不管 IPv6，只看 IPv4）；
+IPv4、IPv6 两份规则库分开看，缺哪族补哪族（`/etc/default/ufw` 不是 `IPV6=yes` 时只看 IPv4：UFW 启用后
+丢弃全部 IPv6，见下文「IPv6 一致性检测」。这时你这次登录要是走 IPv6，`ufw.enable` 直接拒绝执行，因为规则只进
+IPv4 那份库，一启用就断线；主机有全局 IPv6 地址时，确认之前先提醒你 IPv6 会全断）；
 你这次登录的来源地址已被既有规则放行的端口不补（见下文 VPN 一段）。再给你当前的来源 IP 加一条救援规则——已有规则
 对这个地址放行全部端口时不加，免得 ufw 把你那条原地改写、你回答 no 时又被一并删掉。然后列出将要生效的规则，再列出
 在公网地址上监听、却没有规则对全网放行的服务（启用后外面就连不上；只被限定来源或网卡的规则放行的，下面注明是哪几条；
@@ -943,16 +960,16 @@ ufw allow from 10.0.0.0/8 to any port 3306
 
 **检测内容**: 检查 UFW 是否同时管理 IPv6 流量
 
-**为什么重要**: `/etc/default/ufw` 中 `IPV6=no` 会让 UFW 只生效于 IPv4；没有 `IPV6=` 这一行也一样
-（UFW 只认 `IPV6=yes`，写了多行时以最后一行为准）。
-如果主机本身有全局 IPv6 地址（多数云厂商默认会下发 v6），那么所有
-IPv6 入站连接都直接绕过 UFW 规则——你以为只放行了 22，但任何监听
-`::` 的服务（Redis、PostgreSQL、应用调试端口等）都暴露在 v6 公网上。
-UFW 装好时就写着 `IPV6=yes`，只有改过或删掉这一行才会触发本告警。
+**为什么重要**: `/etc/default/ufw` 不是 `IPV6=yes` 时（`IPV6=no`，或者没有这一行；写了多行以最后一行为准），
+UFW 只按规则管 IPv4。它启动时把 ip6tables 的 INPUT / FORWARD / OUTPUT 默认策略都设成丢弃、只放行回环，
+于是主机有全局 IPv6 地址（多数云厂商默认会下发）时，**IPv6 进出全断**：v6 上的服务连不上，走 v6 的出站也失败。
+这报一条不计分的低危「UFW 丢弃全部 IPv6」。只有内核用不了 ip6tables（比如缺 `ip6_tables` 模块）时，
+UFW 才跳过 IPv6、一条也不过滤，这时监听 `::` 的服务全都暴露在 v6 公网上，报中危「IPv6 绕过 UFW」。
+UFW 装好时就写着 `IPV6=yes`，只有改过或删掉这一行才会出这两条。
 
 **通过条件**: 满足以下任一即可：
 - `/etc/default/ufw` 设为 `IPV6=yes`（UFW 同时管理 v4/v6 流量）
-- 主机没有全局 IPv6 地址（`IPV6=no` 在此情况下无风险）
+- 主机没有全局 IPv6 地址
 
 **自动修复**: 无（仅告警）
 
@@ -966,7 +983,10 @@ sed -i 's/^IPV6=.*/IPV6=yes/' /etc/default/ufw
 ufw disable
 ufw enable
 
-# 3. 验证 IPv6 规则已生效
+# 3. IPV6=no 期间加的规则只进了 IPv4 库：把每条 ufw allow 重跑一遍，补上它的 IPv6 那条
+ufw status numbered
+
+# 4. 验证 IPv6 规则已生效
 ufw status verbose
 ip6tables -L -n | head -20
 ```

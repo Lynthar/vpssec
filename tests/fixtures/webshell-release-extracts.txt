@@ -1,0 +1,17 @@
+<?php
+// Lines from official releases that the webshell table once matched; none is a webshell.
+// phpMyAdmin 5.2.3 vendor/tecnickcom/tcpdf/include/tcpdf_font_data.php (CID ranges)
+'<bf00> <bfff> <bf00>\n<c000> <c0ff> <c000>\n<c100> <c1ff> <c100>\n<c200> <c2ff> <c200>\n'
+// phpMyAdmin 5.2.3 vendor/thecodingmachine/safe/generated/funchand.php
+function create_function(string $args, string $code): string
+    $result = \create_function($args, $code);
+// Nextcloud 35.0.3 3rdparty/phpseclib/phpseclib/phpseclib/Crypt/Hash.php
+            '32caab7b40c72493', '3c9ebe0a15c9bebc', '431d67c49c100d4c',
+// Nextcloud 35.0.3 apps/suspicious_login/vendor/composer/autoload_static.php
+        'd9ad1b7c85c100a18c404a13824b846e' => __DIR__ . '/..' . '/joomla/string/src/phputf8/str_ireplace.php',
+// Nextcloud 35.0.3 apps/password_policy/lists/list-10.php
+   '925rb374kv' => true,
+// Nextcloud 35.0.3 3rdparty/phpseclib/phpseclib/phpseclib/Crypt/RSA/PublicKey.php
+        $em = chr(0) . chr($type) . $ps . chr(0) . $m;
+// Nextcloud 35.0.3 3rdparty/phpseclib/phpseclib/phpseclib/Math/BinaryField/Integer.php
+        $q = chr(0);

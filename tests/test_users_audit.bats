@@ -82,11 +82,22 @@ S
     users_audit
     local desc
     desc=$(_desc users.nopasswd_sudo)
-    [[ "$desc" == *"#1001 ALL=(ALL) NOPASSWD: ALL"* ]]
-    [[ "$desc" == *"bob ALL=(ALL) NOPASSWD : ALL"* ]]
-    [[ "$desc" == *"sudoers.local: frank ALL=(ALL) NOPASSWD: ALL"* ]]
-    [[ "$desc" == *"Defaults:erin !authenticate"* ]]
+    [[ "$desc" == *"$SUDOERS_FILE: #1001 NOPASSWD: ALL"* ]]
+    [[ "$desc" == *"$SUDOERS_FILE: bob NOPASSWD: ALL"* ]]
+    [[ "$desc" == *"sudoers.local: frank NOPASSWD: ALL"* ]]
+    [[ "$desc" == *"$SUDOERS_FILE: Defaults:erin !authenticate"* ]]
     [[ "$desc" != *hank* ]]
+}
+
+@test "users audit: a passwordless rule is named by file, who and command paths, never arguments" {
+    # Arguments can carry a password; an escaped comma stays inside its argument.
+    _account 'deploy:x:1009:1009::/home/deploy:/bin/bash'
+    cat >> "$SUDOERS_FILE" <<'S'
+deploy ALL=(root) /usr/bin/apt-get update, NOPASSWD: /usr/bin/rsync -e ssh\,-pS3CRET, /bin/systemctl restart a, /bin/systemctl restart b
+Defaults:deploy !authenticate,lecture_file=/etc/S3CRET
+S
+    users_audit
+    [ "$(_desc users.nopasswd_sudo)" = "$SUDOERS_FILE: deploy NOPASSWD: /usr/bin/rsync, /bin/systemctl; $SUDOERS_FILE: Defaults:deploy !authenticate" ]
 }
 
 @test "users audit: on sudo-rs a Defaults !authenticate is no passwordless rule" {
@@ -109,7 +120,7 @@ S
     _account 'bob:x:1002:1002::/home/bob:/bin/bash'
     printf 'root, bob ALL=(ALL) NOPASSWD: ALL\nDefaults:root,bob !authenticate\n' >> "$SUDOERS_FILE"
     users_audit
-    [ "$(_desc users.nopasswd_sudo)" = "$SUDOERS_FILE: root, bob ALL=(ALL) NOPASSWD: ALL; $SUDOERS_FILE: Defaults:root,bob !authenticate" ]
+    [ "$(_desc users.nopasswd_sudo)" = "$SUDOERS_FILE: root,bob NOPASSWD: ALL; $SUDOERS_FILE: Defaults:root,bob !authenticate" ]
 }
 
 @test "users audit: no passwordless rule, no NOPASSWD finding" {

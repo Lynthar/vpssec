@@ -1,16 +1,29 @@
 #!/usr/bin/env bats
-# The IPv6-consistency check: /etc/default/ufw not turning IPv6 on, on a host with
-# a global v6 address, means v6 traffic bypasses UFW entirely.
+# The IPv6-consistency check. With /etc/default/ufw not turning IPv6 on, ufw drops all
+# IPv6 wherever ip6tables works when it starts, and filters none where it does not: on a
+# host with a global v6 address the first cuts it off, the second lets it bypass ufw.
 
 load helpers.bash
 
 setup() {
-    _vpssec_load core/distro.sh core/state.sh
+    _vpssec_load core/distro.sh core/state.sh core/security_levels.sh
     # shellcheck source=/dev/null
     source "$(_vpssec_repo_root)/modules/ufw.sh"
     state_init
     DISTRO_UFW_DEFAULTS="$BATS_TEST_TMPDIR/default-ufw"
     _host_has_global_ipv6() { return 0; }
+    _ip6tables_ufw_dropped
+}
+
+# ip6tables as ufw 0.36.2 leaves it with IPV6 off: every policy DROP, loopback alone admitted.
+_ip6tables_ufw_dropped() {
+    _vpssec_stub_script ip6tables <<SH
+case "\$*" in
+    "-S"|"-S INPUT") cat "$(_vpssec_repo_root)/tests/fixtures/ip6tables-S-ufw-ipv6-off-debian12.txt" ;;
+    "-L INPUT -n") cat "$(_vpssec_repo_root)/tests/fixtures/ip6tables-L-INPUT-ufw-ipv6-off-debian12.txt" ;;
+esac
+exit 0
+SH
 }
 
 # The ipv6 check the audit emits for defaults file text $1: "<id> <status>".
@@ -26,22 +39,42 @@ _ipv6_check_for() {
     [ "$(_ipv6_check_for 'IPV6=yes')" = "ufw.ipv6_managed passed" ]
 }
 
-@test "ipv6 check: IPV6=no on a host with global v6 is a bypass" {
-    [ "$(_ipv6_check_for 'IPV6=no')" = "ufw.ipv6_bypass failed" ]
+@test "ipv6 check: IPV6=no on a host with global v6 is all IPv6 dropped, said and not scored" {
+    [ "$(_ipv6_check_for 'IPV6=no')" = "ufw.ipv6_dropped failed" ]
+    [ "$(jq -r '.[0].severity' "$VPSSEC_STATE/checks.json")" = "low" ]
+    [ "${CHECK_SCORE_CATEGORY[ufw.ipv6_dropped]}" = "info" ]
 }
 
 @test "ipv6 check: no IPV6 line is off, as ufw reads it" {
-    [ "$(_ipv6_check_for $'DEFAULT_INPUT_POLICY=DROP\nENABLED=yes')" = "ufw.ipv6_bypass failed" ]
+    [ "$(_ipv6_check_for $'DEFAULT_INPUT_POLICY=DROP\nENABLED=yes')" = "ufw.ipv6_dropped failed" ]
 }
 
 @test "ipv6 check: the value is read in any case and with quotes" {
     [ "$(_ipv6_check_for 'IPV6=YES')" = "ufw.ipv6_managed passed" ]
     state_init
-    [ "$(_ipv6_check_for 'IPV6="no"')" = "ufw.ipv6_bypass failed" ]
+    [ "$(_ipv6_check_for 'IPV6="no"')" = "ufw.ipv6_dropped failed" ]
 }
 
 @test "ipv6 check: the last IPV6 line wins, as ufw reads it" {
-    [ "$(_ipv6_check_for $'IPV6=yes\nIPV6=no')" = "ufw.ipv6_bypass failed" ]
+    [ "$(_ipv6_check_for $'IPV6=yes\nIPV6=no')" = "ufw.ipv6_dropped failed" ]
+}
+
+@test "ipv6 check: where ip6tables cannot list INPUT, ufw filters no IPv6: a bypass" {
+    # ufw's start runs the same `ip6tables -L INPUT -n` and skips IPv6 when it fails, or
+    # when there is no ip6tables to run.
+    _vpssec_stub ip6tables 3
+    [ "$(_ipv6_check_for 'IPV6=no')" = "ufw.ipv6_bypass failed" ]
+    [ "$(jq -r '.[0].severity' "$VPSSEC_STATE/checks.json")" = "medium" ]
+}
+
+@test "ipv6 check: an IPv6 INPUT that accepts by default is a bypass, whatever else it holds" {
+    _vpssec_stub_script ip6tables <<'SH'
+[[ "$*" == "-L INPUT -n" ]] && printf '%s\n' "Chain INPUT (policy ACCEPT)" \
+    "target     prot opt source               destination         " \
+    "ACCEPT     0    --  ::/0                 ::/0                "
+exit 0
+SH
+    [ "$(_ipv6_check_for 'IPV6=no')" = "ufw.ipv6_bypass failed" ]
 }
 
 @test "ipv6 check: IPv6 off on a host without global v6 is no traffic to bypass" {

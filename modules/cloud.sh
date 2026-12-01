@@ -229,45 +229,70 @@ _find_suspicious_agents() {
 # echo a response body (they carry credentials), keep the timeouts at 1-2s so
 # non-cloud hosts fail fast, and run only for tier1/tier2 providers. ---
 
-# Capture only HTTP status (3-digit, or "000" on connection failure).
+# Capture only HTTP status (3-digit, or "000" on connection failure, which
+# succeeds too: the status is the answer).
 _cloud_imds_curl_status() {
     local url="$1"; shift
-    curl -sS --max-time 1 --connect-timeout 1 \
+    cloud_imds_curl -sS --max-time 1 --connect-timeout 1 \
         -o /dev/null -w '%{http_code}' \
-        "$@" "$url" 2>/dev/null
+        "$@" "$url" 2>/dev/null || true
 }
 
-# GET metadata URL $1, further curl options after it. -f: an error page is not
-# a body, so a 4xx/5xx answer gives no output and a non-zero status.
+# A metadata session token from PUT $1 with header $2 (its lifetime), or
+# nothing, which succeeds too. -f: an error page is not a token.
+_cloud_imds_token() {
+    cloud_imds_curl -fsS -X PUT -H "$2" --max-time 1 --connect-timeout 1 "$1" 2>/dev/null || true
+}
+
+# GET metadata URL $1 (curl options after it): a 200's body on stdout, base64 so NULs
+# survive $(...), empty being none. Returns 1 on a 404, the vendor's "none", and 2
+# when not asked: no answer, or any other status (a 401 or 403 refuses, never says none).
 _cloud_imds_fetch() {
-    local url="$1"; shift
-    curl -fsS --max-time 2 --connect-timeout 1 "$@" "$url" 2>/dev/null
+    local url="$1" out status; shift
+    # -w appends the status to the body: its last three bytes.
+    out=$(cloud_imds_curl -sS --max-time 2 --connect-timeout 1 -w '%{http_code}' \
+        "$@" "$url" 2>/dev/null | base64 -w0) || return 2
+    status=$(base64 -d <<<"$out" | tail -c 3)
+    case "$status" in
+        200) ;;
+        404) return 1 ;;
+        *) return 2 ;;
+    esac
+    base64 -d <<<"$out" | head -c -3 | base64 -w0
 }
 
-# The raw user-data bytes from the detected provider's endpoint, written to
-# stdout and never held in a variable, which would drop NUL bytes. Decodes
-# base64 only where the provider's API contract requires it (Azure, OCI).
+# The detected provider's user-data, base64-encoded, on stdout; empty is none.
+# Returns as _cloud_imds_fetch does. Vendors that serve it base64-encoded
+# (Azure, Linode, OCI) lose one layer here.
 _cloud_imds_get_user_data() {
-    local provider; provider=$(vpssec_cloud_provider)
+    local provider token b64; provider=$(vpssec_cloud_provider)
     case "$provider" in
         aws|aws-or-compatible)
-            # Prefer IMDSv2; fall back to v1 only if v2 unavailable.
-            local token
-            token=$(curl -fsS -X PUT "http://169.254.169.254/latest/api/token" \
-                -H "X-aws-ec2-metadata-token-ttl-seconds: 60" \
-                --max-time 1 --connect-timeout 1 2>/dev/null)
-            { [[ -n "$token" ]] && _cloud_imds_fetch "http://169.254.169.254/latest/user-data" \
-                -H "X-aws-ec2-metadata-token: $token"; } \
-                || _cloud_imds_fetch "http://169.254.169.254/latest/user-data"
+            # IMDSv1 only where no IMDSv2 token is issued.
+            token=$(_cloud_imds_token "http://169.254.169.254/latest/api/token" \
+                "X-aws-ec2-metadata-token-ttl-seconds: 60")
+            if [[ -n "$token" ]]; then
+                _cloud_imds_fetch "http://169.254.169.254/latest/user-data" \
+                    -H "X-aws-ec2-metadata-token: $token"
+            else
+                _cloud_imds_fetch "http://169.254.169.254/latest/user-data"
+            fi
             ;;
         alibaba)
-            _cloud_imds_fetch "http://100.100.100.200/latest/user-data" \
-                || _cloud_imds_fetch "http://169.254.169.254/latest/user-data"
+            # Hardened mode refuses a request without a token with 403.
+            token=$(_cloud_imds_token "http://100.100.100.200/latest/api/token" \
+                "X-aliyun-ecs-metadata-token-ttl-seconds: 60")
+            if [[ -n "$token" ]]; then
+                _cloud_imds_fetch "http://100.100.100.200/latest/user-data" \
+                    -H "X-aliyun-ecs-metadata-token: $token"
+            else
+                _cloud_imds_fetch "http://100.100.100.200/latest/user-data"
+            fi
             ;;
         azure)
-            # customData is base64-encoded per Azure API contract.
-            _cloud_imds_fetch "http://169.254.169.254/metadata/instance/compute/customData?api-version=2021-01-01&format=text" \
-                -H "Metadata: true" | base64 -d 2>/dev/null
+            b64=$(_cloud_imds_fetch "http://169.254.169.254/metadata/instance/compute/userData?api-version=2021-02-01&format=text" \
+                -H "Metadata: true") || return
+            base64 -d <<<"$b64"
             ;;
         gcp)
             _cloud_imds_fetch "http://169.254.169.254/computeMetadata/v1/instance/attributes/user-data" \
@@ -279,8 +304,21 @@ _cloud_imds_get_user_data() {
         hetzner)
             _cloud_imds_fetch "http://169.254.169.254/hetzner/v1/userdata"
             ;;
-        vultr|linode)
-            _cloud_imds_fetch "http://169.254.169.254/v1/user-data"
+        vultr)
+            # No documented user-data path: cloud-init reads the "user-data" key of
+            # /v1.json asked with this header. No key is none.
+            b64=$(_cloud_imds_fetch "http://169.254.169.254/v1.json" \
+                -H "Metadata-Token: cloudinit") || return
+            base64 -d <<<"$b64" | jq -j '."user-data" | strings' 2>/dev/null | base64 -w0 \
+                || return 2
+            ;;
+        linode)
+            # Without a token the GET is refused (401): not asked.
+            token=$(_cloud_imds_token "http://169.254.169.254/v1/token" \
+                "Metadata-Token-Expiry-Seconds: 60")
+            b64=$(_cloud_imds_fetch "http://169.254.169.254/v1/user-data" \
+                -H "Metadata-Token: $token") || return
+            base64 -d <<<"$b64"
             ;;
         tencent)
             _cloud_imds_fetch "http://metadata.tencentyun.com/latest/user-data"
@@ -292,27 +330,28 @@ _cloud_imds_get_user_data() {
             ;;
         oracle)
             # OCI: base64-encoded user_data behind the mandatory v2 auth header.
-            _cloud_imds_fetch "http://169.254.169.254/opc/v2/instance/metadata/user_data" \
-                -H "Authorization: Bearer Oracle" | base64 -d 2>/dev/null
+            b64=$(_cloud_imds_fetch "http://169.254.169.254/opc/v2/instance/metadata/user_data" \
+                -H "Authorization: Bearer Oracle") || return
+            base64 -d <<<"$b64"
             ;;
         scaleway)
-            # Scaleway serves user_data only to a privileged source port, so
-            # one is bound. --local-port fails closed on a curl without it.
-            _cloud_imds_fetch "http://169.254.42.42/user_data" --local-port 1-1023
+            # /user_data lists keys; cloud-init's is its own path, served only to a
+            # privileged source port. --local-port fails closed on a curl without it.
+            _cloud_imds_fetch "http://169.254.42.42/user_data/cloud-init" --local-port 1-1023
             ;;
+        *) return 1 ;;
     esac
 }
 
 # User-data as text to scan, on stdout; empty when there is none. gzip -f
-# decompresses a compressed body and passes any other through. Fails when a
-# body came back but not as text, so the caller must not call it clean.
+# decompresses a compressed body and passes any other through. Returns 2 when
+# it could not be asked, 1 when it came back but not as text.
 _cloud_imds_user_data_text() {
-    local raw text fetched=1
-    # base64 carries the raw bytes through $(...), which would drop NULs.
-    raw=$(_cloud_imds_get_user_data | base64 -w0) || fetched=0
-    [[ -n "$raw" ]] || return 0
-    (( fetched )) || return 1
-    text=$(base64 -d <<<"$raw" | gzip -cdf 2>/dev/null | tr '\0' '\1') || return 1
+    local b64 text rc=0
+    b64=$(_cloud_imds_get_user_data) || rc=$?
+    (( rc != 1 )) || return 0
+    (( rc == 0 )) || return 2
+    text=$(base64 -d <<<"$b64" 2>/dev/null | gzip -cdf 2>/dev/null | tr '\0' '\1') || return 1
     [[ "$text" != *$'\1'* ]] || return 1
     printf '%s' "$text"
 }
@@ -354,9 +393,8 @@ _cloud_audit_imds() {
     if [[ "$provider" == "aws" ]]; then
         local v1_status v2_token
         v1_status=$(_cloud_imds_curl_status "http://169.254.169.254/latest/meta-data/")
-        v2_token=$(curl -fsS -X PUT "http://169.254.169.254/latest/api/token" \
-            -H "X-aws-ec2-metadata-token-ttl-seconds: 60" \
-            --max-time 1 --connect-timeout 1 2>/dev/null)
+        v2_token=$(_cloud_imds_token "http://169.254.169.254/latest/api/token" \
+            "X-aws-ec2-metadata-token-ttl-seconds: 60")
 
         if [[ "$v1_status" == "200" ]]; then
             check_emit "cloud.imds_v1_enabled" medium failed \
@@ -387,10 +425,13 @@ _cloud_audit_imds() {
     fi
 
     # 3. user-data secret scan (universal across tier1 + tier2).
-    local user_data
-    if ! user_data=$(_cloud_imds_user_data_text); then
+    local user_data ud_rc=0
+    user_data=$(_cloud_imds_user_data_text) || ud_rc=$?
+    if (( ud_rc )); then
+        local why='cloud.user_data_not_scanned_desc'
+        (( ud_rc == 2 )) && why='cloud.user_data_not_fetched_desc'
         check_emit "cloud.user_data_not_scanned" low failed \
-            desc="$(i18n 'cloud.user_data_not_scanned_desc')" \
+            desc="$(i18n "$why")" \
             suggestion="$(i18n 'cloud.fix_user_data_not_scanned')"
         print_severity "low" "$(i18n 'cloud.user_data_not_scanned')"
     elif [[ -n "$user_data" ]]; then

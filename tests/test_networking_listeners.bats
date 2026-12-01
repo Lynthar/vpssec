@@ -112,3 +112,85 @@ _desc_of() { jq -r --arg id "$1" '.[] | select(.id == $id) | .desc' "$VPSSEC_STA
     _net_audit_listeners
     [ "$(jq -r '[.[] | "\(.id) \(.status)"] | join(",")' "$VPSSEC_STATE/checks.json")" = "networking.udp_ephemeral_sockets failed,networking.listeners_ok passed" ]
 }
+
+# ---- DHCP clients: the replies to a lease the host asked for ---------------------------
+
+@test "listeners: the DHCPv6 and DHCP clients are no public listener, on any address" {
+    # Debian 13's dhcpcd: udp/546 on each IPv6 address, link-local too, and udp/68.
+    _ss_says \
+        'udp   UNCONN 0      0      [2001:db8::1]:546         [::]:*    users:(("dhcpcd",pid=612,fd=11))' \
+        'udp   UNCONN 0      0   [fe80::1%enp1s0]:546         [::]:*    users:(("dhcpcd",pid=612,fd=12))' \
+        'udp   UNCONN 0      0       203.0.113.10:68       0.0.0.0:*    users:(("dhcpcd",pid=612,fd=10))'
+    _net_audit_listeners
+    [ "$(_net_findings)" = "networking.listeners_ok: " ]
+}
+
+@test "listeners: netstat's udp6 is UDP to the DHCPv6 exemption" {
+    _net_have_ss() { return 1; }
+    _vpssec_stub netstat 0 "$(printf '%s\n' \
+        'udp6       0      0 2001:db8::1:546         :::*                                612/dhcpcd')"
+    _net_audit_listeners
+    [ "$(_net_findings)" = "networking.listeners_ok: " ]
+}
+
+@test "listeners: TCP on a DHCP client's port is a listener like any other" {
+    _ss_says \
+        'tcp   LISTEN 0      4096         0.0.0.0:68         0.0.0.0:*    users:(("nc",pid=700,fd=3))' \
+        'tcp   LISTEN 0      4096            [::]:546           [::]:*    users:(("nc",pid=701,fd=3))'
+    _net_audit_listeners
+    [[ "$(_desc_of networking.public_listeners_present)" == *"tcp/68 (nc) tcp/546 (nc)" ]]
+}
+
+# ---- 1:1 NAT clouds: the default route's private address is the public one -------------
+
+# `ip -4 -o route get` as iproute2 answers it on a VPC instance whose default route leaves from $1.
+_default_route_from() {
+    _vpssec_stub_script ip <<SH
+[[ "\$*" == "-4 -o route get "* ]] || exit 1
+echo "\${@: -1} via 172.31.0.1 dev eth0 src $1 uid 0 \\    cache "
+SH
+}
+
+@test "listeners: on a tier1 cloud a service on the default route's private address is public" {
+    VPSSEC_CLOUD_TIER=tier1
+    _default_route_from 172.31.5.10
+    _ss_says \
+        'tcp   LISTEN 0      511      172.31.5.10:6379       0.0.0.0:*    users:(("redis-server",pid=811,fd=6))' \
+        'tcp   LISTEN 0      4096     172.31.5.10:8080       0.0.0.0:*    users:(("java",pid=900,fd=9))'
+    _net_audit_listeners
+    local desc; desc=$(_desc_of networking.exposed_dangerous_ports)
+    [[ "$desc" == *"tcp/6379@172.31.5.10 (redis-server)"*"172.31.5.10"*"NAT"* ]]
+    [[ "$(_desc_of networking.public_listeners_present)" == *"tcp/8080@172.31.5.10 (java)"*"NAT"* ]]
+}
+
+@test "listeners: on a tier1 cloud with no route to ask, private addresses stay private" {
+    VPSSEC_CLOUD_TIER=tier1
+    _vpssec_stub ip 2
+    _ss_says 'tcp   LISTEN 0      511      172.31.5.10:6379       0.0.0.0:*    users:(("redis-server",pid=811,fd=6))'
+    _net_audit_listeners
+    [ "$(_net_findings)" = "networking.listeners_ok: " ]
+}
+
+@test "listeners: the NAT note is left out when no listed service is bound there" {
+    VPSSEC_CLOUD_TIER=tier1
+    _default_route_from 172.31.5.10
+    _ss_says 'tcp   LISTEN 0      511          0.0.0.0:6379       0.0.0.0:*    users:(("redis-server",pid=811,fd=6))'
+    _net_audit_listeners
+    [[ "$(_desc_of networking.exposed_dangerous_ports)" != *"NAT"* ]]
+}
+
+@test "listeners: other private addresses, or a cloud that does not NAT, stay private" {
+    VPSSEC_CLOUD_TIER=tier1
+    _default_route_from 172.31.5.10
+    _ss_says 'tcp   LISTEN 0      511       172.17.0.1:6379       0.0.0.0:*    users:(("redis-server",pid=811,fd=6))'
+    _net_audit_listeners
+    [ "$(_net_findings)" = "networking.listeners_ok: " ]
+
+    state_init
+    : > "$VPSSEC_STUB_LOG"
+    VPSSEC_CLOUD_TIER=tier2
+    _ss_says 'tcp   LISTEN 0      511      172.31.5.10:6379       0.0.0.0:*    users:(("redis-server",pid=811,fd=6))'
+    _net_audit_listeners
+    [ "$(_net_findings)" = "networking.listeners_ok: " ]
+    _vpssec_refute _vpssec_stub_called ip
+}

@@ -45,32 +45,119 @@ run_case "agents/gcp-telemetry-by-manager-unit" 1 \
     '    "guest_telemetry|google-guest-agent-manager|gcp|google_telemetry|optional"'
 
 # ---- metadata service --------------------------------------------------
+# The service is a stub that answers per method, URL and required header, as
+# curl reports it: -w appends the status, -f turns >= 400 into exit 22.
 
-# Without -f a 404 page is a body, and it scans clean.
+# A 404 page read as a body, a refusal or no answer read as "none".
 run_case "user-data/error-page-is-body" 1 \
-    '    curl -fsS --max-time 2 --connect-timeout 1 "$@" "$url" 2>/dev/null' \
-    '    curl -sS --max-time 2 --connect-timeout 1 "$@" "$url" 2>/dev/null'
+    '        404) return 1 ;;' \
+    '        404) ;;'
+
+run_case "user-data/refusal-reads-none" 1 \
+    '        *) return 2 ;;' \
+    '        *) return 1 ;;'
+
+run_case "user-data/no-answer-reads-none" 1 \
+    '        "$@" "$url" 2>/dev/null | base64 -w0) || return 2' \
+    '        "$@" "$url" 2>/dev/null | base64 -w0) || return 1'
 
 # The NUL bytes lost before decoding, as a $(...) capture loses them.
 run_case "user-data/nul-dropped-before-decode" 1 \
-    '    raw=$(_cloud_imds_get_user_data | base64 -w0) || fetched=0' \
-    '    raw=$(_cloud_imds_get_user_data | tr -d '"'"'\0'"'"' | base64 -w0) || fetched=0'
+    '        "$@" "$url" 2>/dev/null | base64 -w0) || return 2' \
+    '        "$@" "$url" 2>/dev/null | tr -d '"'"'\0'"'"' | base64 -w0) || return 2'
+
+run_case "user-data/none-reads-unscanned" 1 \
+    '    (( rc != 1 )) || return 0' \
+    '    :'
+
+run_case "user-data/unasked-reads-unreadable" 1 \
+    '    (( rc == 0 )) || return 2' \
+    '    (( rc == 0 )) || return 1'
 
 run_case "user-data/no-gunzip" 1 \
-    '    text=$(base64 -d <<<"$raw" | gzip -cdf 2>/dev/null | tr '"'"'\0'"'"' '"'"'\1'"'"') || return 1' \
-    '    text=$(base64 -d <<<"$raw" | tr '"'"'\0'"'"' '"'"'\1'"'"') || return 1'
+    '    text=$(base64 -d <<<"$b64" 2>/dev/null | gzip -cdf 2>/dev/null | tr '"'"'\0'"'"' '"'"'\1'"'"') || return 1' \
+    '    text=$(base64 -d <<<"$b64" 2>/dev/null | tr '"'"'\0'"'"' '"'"'\1'"'"') || return 1'
 
 run_case "user-data/decode-failure-ignored" 1 \
-    '    text=$(base64 -d <<<"$raw" | gzip -cdf 2>/dev/null | tr '"'"'\0'"'"' '"'"'\1'"'"') || return 1' \
-    '    text=$(base64 -d <<<"$raw" | gzip -cdf 2>/dev/null | tr '"'"'\0'"'"' '"'"'\1'"'"') || true'
+    '    text=$(base64 -d <<<"$b64" 2>/dev/null | gzip -cdf 2>/dev/null | tr '"'"'\0'"'"' '"'"'\1'"'"') || return 1' \
+    '    text=$(base64 -d <<<"$b64" 2>/dev/null | gzip -cdf 2>/dev/null | tr '"'"'\0'"'"' '"'"'\1'"'"') || true'
 
 run_case "user-data/binary-scanned" 1 \
     '    [[ "$text" != *$'"'"'\1'"'"'* ]] || return 1' \
     '    :'
 
 run_case "user-data/not-scanned-unreported" 1 \
-    '    if ! user_data=$(_cloud_imds_user_data_text); then' \
-    '    if ! user_data=$(_cloud_imds_user_data_text || true); then'
+    '    if (( ud_rc )); then' \
+    '    if false; then'
+
+run_case "user-data/unasked-given-binary-reason" 1 \
+    "        (( ud_rc == 2 )) && why='cloud.user_data_not_fetched_desc'" \
+    '        :'
+
+# Each vendor's own way: Azure's userData, Linode's token and base64, Scaleway's
+# cloud-init key, Alibaba's hardened-mode token, Vultr's /v1.json key, EC2's v2.
+run_case "vendor/azure-custom-data" 1 \
+    '            b64=$(_cloud_imds_fetch "http://169.254.169.254/metadata/instance/compute/userData?api-version=2021-02-01&format=text" \' \
+    '            b64=$(_cloud_imds_fetch "http://169.254.169.254/metadata/instance/compute/customData?api-version=2021-02-01&format=text" \'
+
+run_case "vendor/azure-base64-kept" 1 \
+    '            base64 -d <<<"$b64"' \
+    '            printf '"'"'%s'"'"' "$b64"'
+
+run_case "vendor/linode-base64-kept" 2 \
+    '            base64 -d <<<"$b64"' \
+    '            printf '"'"'%s'"'"' "$b64"'
+
+run_case "vendor/oracle-base64-kept" 3 \
+    '            base64 -d <<<"$b64"' \
+    '            printf '"'"'%s'"'"' "$b64"'
+
+run_case "vendor/linode-token-not-sent" 1 \
+    '                -H "Metadata-Token: $token") || return' \
+    '                ) || return'
+
+run_case "vendor/scaleway-key-list" 1 \
+    '            _cloud_imds_fetch "http://169.254.42.42/user_data/cloud-init" --local-port 1-1023' \
+    '            _cloud_imds_fetch "http://169.254.42.42/user_data" --local-port 1-1023'
+
+run_case "vendor/alibaba-token-unused" 2 \
+    '            if [[ -n "$token" ]]; then' \
+    '            if false; then'
+
+run_case "vendor/aws-token-unused" 1 \
+    '            if [[ -n "$token" ]]; then' \
+    '            if false; then'
+
+run_case "vendor/vultr-wrong-key" 1 \
+    "            base64 -d <<<\"\$b64\" | jq -j '.\"user-data\" | strings' 2>/dev/null | base64 -w0 \\" \
+    "            base64 -d <<<\"\$b64\" | jq -j '.\"user_data\" | strings' 2>/dev/null | base64 -w0 \\"
+
+run_case "vendor/vultr-header-dropped" 1 \
+    '                -H "Metadata-Token: cloudinit") || return' \
+    '                ) || return'
+
+# A failed token or status probe aborts the audit under errexit.
+run_case "probe/token-failure-aborts" 1 \
+    '    cloud_imds_curl -fsS -X PUT -H "$2" --max-time 1 --connect-timeout 1 "$1" 2>/dev/null || true' \
+    '    cloud_imds_curl -fsS -X PUT -H "$2" --max-time 1 --connect-timeout 1 "$1" 2>/dev/null'
+
+run_case "probe/status-failure-aborts" 1 \
+    '        "$@" "$url" 2>/dev/null || true' \
+    '        "$@" "$url" 2>/dev/null'
+
+# ---- no proxy between the host and its metadata service -----------------
+
+run_case "proxy/fetch-direct" 1 \
+    "    out=\$(cloud_imds_curl -sS --max-time 2 --connect-timeout 1 -w '%{http_code}' \\" \
+    "    out=\$(curl -sS --max-time 2 --connect-timeout 1 -w '%{http_code}' \\"
+
+run_case "proxy/token-direct" 1 \
+    '    cloud_imds_curl -fsS -X PUT -H "$2" --max-time 1 --connect-timeout 1 "$1" 2>/dev/null || true' \
+    '    curl -fsS -X PUT -H "$2" --max-time 1 --connect-timeout 1 "$1" 2>/dev/null || true'
+
+run_case "proxy/status-direct" 1 \
+    '    cloud_imds_curl -sS --max-time 1 --connect-timeout 1 \' \
+    '    curl -sS --max-time 1 --connect-timeout 1 \'
 
 # ---- host firewall -----------------------------------------------------
 

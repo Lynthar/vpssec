@@ -137,6 +137,7 @@ _daemon_v() {
 case "\$*" in
     *ServerVersion*) echo "$1" ;;
     *SecurityOptions*) echo '$2' ;;
+    "network ls"*) printf 'bridge\nhost\nnone\n' ;;
     "network inspect bridge"*) echo "$3" ;;
     *) echo "" ;;
 esac
@@ -224,8 +225,8 @@ SH
     [ "$status" -eq 0 ]
 }
 
-@test "ICC check: a daemon that does not say falls back to the configuration" {
-    _vpssec_stub docker 1
+@test "ICC check: a daemon that gives no enable_icc falls back to the configuration" {
+    _daemon_v 29.1.3 '[]' ''
     _unit "/usr/bin/dockerd -H fd:// --icc=false"
     run _docker_check_icc_disabled
     [ "$status" -eq 0 ]
@@ -237,7 +238,31 @@ SH
 
     rm -f "$DOCKER_DAEMON_JSON"
     run _docker_check_icc_disabled
-    [ "$status" -ne 0 ]
+    [ "$status" -eq 1 ]
+}
+
+@test "ICC check: a daemon that fails to answer is not judged by the configuration" {
+    _vpssec_stub docker 1
+    _unit "/usr/bin/dockerd -H fd:// --icc=false"
+    run _docker_check_icc_disabled
+    [ "$status" -eq 2 ]
+
+    # It lists docker0, then fails on it.
+    rm -f "$DOCKER_QUERY_FAILED_MARK"
+    _vpssec_stub_script docker <<'SH'
+[[ "$*" == "network ls"* ]] && { echo bridge; exit 0; }
+exit 1
+SH
+    run _docker_check_icc_disabled
+    [ "$status" -eq 2 ]
+}
+
+@test "ICC check: a daemon.json jq cannot parse reads as on, not as unjudged" {
+    _daemon_v 29.1.3 '[]' ''
+    _unit "/usr/bin/dockerd -H fd://"
+    printf '{"icc": false,\n' > "$DOCKER_DAEMON_JSON"
+    run _docker_check_icc_disabled
+    [ "$status" -eq 1 ]
 }
 
 # ---- the fix's postcondition ----------------------------------------
@@ -255,6 +280,17 @@ _completed_fixes() {
     [ "$status" -eq 0 ]
     grep -q 'docker.enable_no_new_privileges' <<<"$(_completed_fixes)"
     _vpssec_stub_called systemctl 'restart docker$'
+}
+
+@test "no-new-privileges fix: a query the audit saw fail does not let daemon.json vouch for the daemon" {
+    # The restarted daemon never loads the setting: only asking it shows that.
+    _daemon_picks_up_on never
+    confirm_critical() { return 0; }
+    : > "$DOCKER_QUERY_FAILED_MARK"
+
+    run execute_fix docker.enable_no_new_privileges
+    [ "$status" -ne 0 ]
+    _vpssec_refute grep -q 'docker.enable_no_new_privileges' <<<"$(_completed_fixes)"
 }
 
 @test "no-new-privileges fix: a restart that fails fails the fix, the setting staged" {

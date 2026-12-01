@@ -1,0 +1,17 @@
+# Mutation cases: tests/test_ufw_ipv6.bats against modules/ufw.sh.
+# mutate-suite: modules/ufw.sh tests/test_ufw_ipv6.bats
+#
+# With IPV6 off, ufw drops all IPv6 where ip6tables works when it starts, and filters none
+# where it does not; the stubbed ip6tables answers either way.
+
+run_case "ipv6/drop-read-as-bypass" 1 \
+    '    elif fw_ufw_ipv6_dropped now; then' \
+    '    elif false; then'
+
+run_case "ipv6/drop-taken-on-trust" 1 \
+    '    elif fw_ufw_ipv6_dropped now; then' \
+    '    elif fw_ufw_ipv6_dropped; then'
+
+run_case "ipv6/no-traffic-unseen" 1 \
+    '    if ! _host_has_global_ipv6; then' \
+    '    if false; then'

@@ -1,0 +1,12 @@
+# Mutation cases: tests/test_ufw_ipv6.bats against core/distro.sh.
+# mutate-suite: core/distro.sh tests/test_ufw_ipv6.bats
+#
+# fw_ufw_ipv6_dropped, as the audit asks it: ip6tables lists INPUT and its policy is DROP.
+
+run_case "ufw-ipv6-drop/failure-reads-dropped" 1 \
+    '    out=$(ip6tables -L INPUT -n 2>/dev/null) || return 1' \
+    '    out=$(ip6tables -L INPUT -n 2>/dev/null) || return 0'
+
+run_case "ufw-ipv6-drop/policy-ignored" 1 \
+    '    [[ "${1:-}" != now || "$out" == "Chain INPUT (policy DROP"* ]]' \
+    '    [[ "${1:-}" != now || -n "$out" ]]'

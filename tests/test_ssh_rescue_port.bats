@@ -110,6 +110,16 @@ _rescue_fw_with() {
     _vpssec_refute _vpssec_stub_called ufw
 }
 
+@test "rescue firewall: rules that drop only some packets are not called a firewall" {
+    _rescue_fw_with partial
+
+    run _ssh_rescue_allow_firewall
+    [ "$status" -eq 0 ]
+    grep -q 'Input rules drop some packets' <<<"$output"
+    _vpssec_refute grep -q 'Firewall is active' <<<"$output"
+    _vpssec_refute _vpssec_stub_called ufw
+}
+
 @test "rescue firewall: a firewall it does not manage is named as active" {
     _rescue_fw_with nftables
 

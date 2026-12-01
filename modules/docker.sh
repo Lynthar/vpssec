@@ -11,9 +11,9 @@ DOCKER_TEMPLATES_DIR="${VPSSEC_TEMPLATES}/docker"
 # Seconds any docker call gets to answer; a first `docker info` that runs out
 # means the daemon is unreachable.
 DOCKER_PROBE_TIMEOUT=10
-# Exists once a docker call has timed out since docker_audit began. A file, not
-# a variable: most calls run in $(...) subshells, whose assignments never return.
-DOCKER_STALL_MARK="${VPSSEC_STATE}/.docker-stalled"
+# Exists once a docker call has failed or timed out since docker_audit began. A file,
+# not a variable: most calls run in $(...) subshells, whose assignments never return.
+DOCKER_QUERY_FAILED_MARK="${VPSSEC_STATE}/.docker-query-failed"
 # Where a container's main process is read: its status and uid_map.
 DOCKER_PROC_DIR="/proc"
 # Docker from snap: on PATH in a login shell, but not in sudo's secure_path on Debian.
@@ -25,22 +25,28 @@ DOCKER_SNAP_DATA="/var/snap/docker"
 # --- Docker Helper Functions ---
 
 # docker, bounded: a deadlocked dockerd never answers and the audit would wait.
-# After one timeout the rest fail at once (124), not once per container. Without
-# timeout(1) it runs unbounded, as the filesystem walks do.
+# Any failure marks the docker answers incomplete and the rest fail at once (124),
+# not once per container. Without timeout(1) it runs unbounded, as the filesystem walks do.
 _docker() {
-    [[ -e "$DOCKER_STALL_MARK" ]] && return 124
-    check_command timeout || { docker "$@"; return; }
+    [[ -e "$DOCKER_QUERY_FAILED_MARK" ]] && return 124
     local rc=0
-    timeout "$DOCKER_PROBE_TIMEOUT" docker "$@" || rc=$?
+    if check_command timeout; then
+        timeout "$DOCKER_PROBE_TIMEOUT" docker "$@" || rc=$?
+    else
+        docker "$@" || rc=$?
+    fi
+    (( rc == 0 )) && return 0
     if (( rc == 124 )); then
         log_warn "docker $1 gave no answer within ${DOCKER_PROBE_TIMEOUT}s; later docker calls are skipped"
-        : > "$DOCKER_STALL_MARK"
+    else
+        log_warn "docker $1 failed (exit $rc); later docker calls are skipped"
     fi
+    : > "$DOCKER_QUERY_FAILED_MARK"
     return "$rc"
 }
 
-_docker_stalled() {
-    [[ -e "$DOCKER_STALL_MARK" ]]
+_docker_query_failed() {
+    [[ -e "$DOCKER_QUERY_FAILED_MARK" ]]
 }
 
 _docker_installed() {
@@ -235,7 +241,8 @@ _docker_check_userns() {
     # SecurityOptions is the authoritative signal: docker info also prints
     # warnings containing "userns" when the feature is NOT configured, so a
     # bare grep reads the opposite of the truth.
-    _docker info --format '{{.SecurityOptions}}' 2>/dev/null | grep -q 'name=userns'
+    local opts
+    opts=$(_docker info --format '{{.SecurityOptions}}' 2>/dev/null) && [[ "$opts" == *name=userns* ]]
 }
 
 # Numeric mode (e.g. "660") of the docker socket, empty when there is none.
@@ -340,25 +347,28 @@ _docker_get_containers_with_env_secrets() {
     printf '%s\n' "${hits[@]}"
 }
 
-# Is inter-container communication on the default bridge disabled? The bridge
-# network's enable_icc option is the daemon's own answer and is final; a
-# daemon that cannot say falls back to the configuration.
+# Inter-container communication on the default bridge: 0 off, 1 on, 2 not judged (a
+# failed query, which _docker records, or no default bridge under --bridge=none). Its
+# enable_icc is the daemon's own answer and final; an empty one falls back to the configuration.
 _docker_check_icc_disabled() {
-    local icc
+    local nets icc
+    # A listing that failed names no bridge either: not judged, and _docker recorded it.
+    nets=$(_docker network ls --format '{{.Name}}' 2>/dev/null)
+    grep -qx bridge <<<"$nets" || return 2
     icc=$(_docker network inspect bridge \
-        --format '{{index .Options "com.docker.network.bridge.enable_icc"}}' 2>/dev/null) || icc=""
+        --format '{{index .Options "com.docker.network.bridge.enable_icc"}}' 2>/dev/null) || return 2
     if [[ "$icc" == "true" || "$icc" == "false" ]]; then
         [[ "$icc" == "false" ]]
         return
     fi
-    _docker_configured_setting icc false
+    _docker_configured_setting icc false || return 1
 }
 
 # --- Docker Audit ---
 
 docker_audit() {
     local module="docker"
-    rm -f "$DOCKER_STALL_MARK"
+    rm -f "$DOCKER_QUERY_FAILED_MARK"
 
     # Check if Docker is installed
     print_item "$(i18n 'docker.check_installed')"
@@ -441,9 +451,9 @@ docker_audit() {
     print_item "$(i18n 'docker.check_unlimited_memory')"
     _docker_audit_unlimited_memory
 
-    # A timed-out docker call withheld its "passed" above; say so, and mark the
-    # audit incomplete rather than let the skipped checks read as clean.
-    if _docker_stalled; then
+    # A failed or timed-out docker call withheld its "passed" above; say so, and mark
+    # the audit incomplete rather than let the skipped checks read as clean.
+    if _docker_query_failed; then
         check_emit "docker.query_incomplete" info failed \
             desc="$(i18n 'docker.query_incomplete_desc' "timeout=$DOCKER_PROBE_TIMEOUT")" \
             suggestion="$(i18n 'docker.query_incomplete_fix')"
@@ -464,7 +474,7 @@ _docker_audit_exposed_ports() {
             suggestion="$(i18n 'docker.exposed_ports_suggestion')" \
             fix="docker.generate_proxy_template"
         print_severity "medium" "$(i18n 'docker.exposed_ports' "count=$count"): $port_list"
-    elif ! _docker_stalled; then
+    elif ! _docker_query_failed; then
         check_emit "docker.no_exposed_ports" low passed
         print_ok "$(i18n 'docker.no_exposed_ports')"
     fi
@@ -481,7 +491,7 @@ _docker_audit_privileged() {
             desc="$(i18n 'docker.privileged_containers_desc' "list=$container_list")" \
             suggestion="$(i18n 'docker.privileged_containers_suggestion')"
         print_severity "medium" "$(i18n 'docker.privileged_containers' "count=$count"): $container_list"
-    elif ! _docker_stalled; then
+    elif ! _docker_query_failed; then
         check_emit "docker.no_privileged" low passed
         print_ok "$(i18n 'docker.no_privileged')"
     fi
@@ -504,7 +514,7 @@ _docker_audit_root_containers() {
             desc="$(i18n 'docker.some_root_containers_desc')" \
             suggestion="$(i18n 'docker.root_containers_suggestion')"
         print_severity "low" "$(i18n 'docker.some_root_containers' "count=$count" "total=$total")"
-    elif ! _docker_stalled; then
+    elif ! _docker_query_failed; then
         check_emit "docker.no_root_containers" low passed
         print_ok "$(i18n 'docker.no_root_containers')"
     fi
@@ -521,7 +531,7 @@ _docker_audit_capabilities() {
             desc="$(i18n 'docker.added_capabilities_desc' "list=$container_list")" \
             suggestion="$(i18n 'docker.added_capabilities_suggestion')"
         print_severity "medium" "$(i18n 'docker.added_capabilities' "count=$count"): $container_list"
-    elif ! _docker_stalled; then
+    elif ! _docker_query_failed; then
         check_emit "docker.no_extra_caps" low passed \
             title="$(i18n 'docker.no_added_capabilities')"
         print_ok "$(i18n 'docker.no_added_capabilities')"
@@ -536,8 +546,14 @@ _docker_audit_daemon_settings() {
     # does not use: there the suggestion names its own file and command instead.
     _docker_is_snap && snap=1
 
+    local nnp_on=1
+    _docker_check_no_new_privileges || nnp_on=0
+    # The configuration stands in for a daemon too old to say, never for one that
+    # failed to answer: docker.query_incomplete covers what went unread.
+    _docker_query_failed && return
+
     # Check no-new-privileges
-    if ! _docker_check_no_new_privileges; then
+    if (( ! nnp_on )); then
         ((snap)) || fix_id="docker.enable_no_new_privileges"
         check_emit "docker.no_new_privileges_disabled" low failed \
             desc="$(i18n 'docker.no_new_privileges_disabled_desc')" \
@@ -604,7 +620,7 @@ _docker_audit_seccomp_unconfined() {
             desc="$(i18n 'docker.seccomp_unconfined_desc' "containers=$list")" \
             suggestion="$(i18n 'docker.seccomp_fix')"
         print_severity "medium" "$(i18n 'docker.seccomp_unconfined' "count=$count"): $list"
-    elif ! _docker_stalled; then
+    elif ! _docker_query_failed; then
         check_emit "docker.no_seccomp_unconfined" low passed
         print_ok "$(i18n 'docker.no_seccomp_unconfined')"
     fi
@@ -618,7 +634,7 @@ _docker_audit_userns_remap() {
     if _docker_check_userns; then
         check_emit "docker.userns_enabled" low passed
         print_ok "$(i18n 'docker.userns_enabled')"
-    elif ! _docker_stalled; then
+    elif ! _docker_query_failed; then
         mapfile -t where < <(_docker_daemon_where)
         check_emit "docker.userns_not_enabled" low failed \
             desc="$(i18n 'docker.userns_not_enabled_desc')" \
@@ -641,7 +657,7 @@ _docker_audit_host_network() {
             desc="$(i18n 'docker.host_network_used_desc' "list=${hn_list% }")" \
             suggestion="$(i18n 'docker.fix_host_network')"
         print_severity "medium" "$(i18n 'docker.host_network_used' "count=$count")"
-    elif ! _docker_stalled; then
+    elif ! _docker_query_failed; then
         check_emit "docker.no_host_network" low passed
         print_ok "$(i18n 'docker.no_host_network')"
     fi
@@ -651,16 +667,19 @@ _docker_audit_host_network() {
 # this IS the out-of-box default and medium would be noisy on every install.
 _docker_audit_default_bridge_icc() {
     local -a where=()
-    if _docker_check_icc_disabled; then
+    local rc=0 attached
+    _docker_check_icc_disabled || rc=$?
+    if (( rc == 0 )); then
         check_emit "docker.default_bridge_icc_disabled" low passed
         print_ok "$(i18n 'docker.default_bridge_icc_disabled')"
         return
     fi
+    (( rc == 2 )) && return 0
+    attached=$(_docker network inspect bridge --format '{{len .Containers}}' 2>/dev/null) || return 0
     mapfile -t where < <(_docker_daemon_where)
-    if [[ "$(_docker network inspect bridge --format '{{len .Containers}}' 2>/dev/null)" == 0 ]]; then
+    if [[ "$attached" == 0 ]]; then
         # No running container on docker0 for ICC to expose (a compose network has
         # its own option); one started later with plain `docker run` lands here.
-        # A daemon that cannot count keeps the scored finding.
         check_emit "docker.default_bridge_icc_unused" low failed \
             desc="$(i18n 'docker.default_bridge_icc_unused_desc')" \
             suggestion="$(i18n 'docker.fix_default_bridge_icc' "${where[@]}")"
@@ -692,7 +711,7 @@ _docker_audit_secrets_in_env() {
             desc="$(i18n 'docker.secrets_in_env_desc' "sample=${sample}")" \
             suggestion="$(i18n 'docker.fix_secrets_in_env')"
         print_severity "medium" "$(i18n 'docker.secrets_in_env' "count=$count")"
-    elif ! _docker_stalled; then
+    elif ! _docker_query_failed; then
         check_emit "docker.no_env_secrets" low passed
         print_ok "$(i18n 'docker.no_env_secrets')"
     fi
@@ -711,7 +730,7 @@ _docker_audit_unlimited_memory() {
             desc="$(i18n 'docker.unlimited_memory_desc' "list=${um_list% }")" \
             suggestion="$(i18n 'docker.fix_unlimited_memory')"
         print_severity "low" "$(i18n 'docker.unlimited_memory' "count=$count")"
-    elif ! _docker_stalled; then
+    elif ! _docker_query_failed; then
         check_emit "docker.memory_limits_set" low passed
         print_ok "$(i18n 'docker.memory_limits_set')"
     fi
@@ -721,6 +740,9 @@ _docker_audit_unlimited_memory() {
 
 docker_fix() {
     local fix_id="$1"
+    # A query the audit saw fail must not leave the fix and its verification
+    # reading daemon.json instead of the daemon.
+    rm -f "$DOCKER_QUERY_FAILED_MARK"
 
     case "$fix_id" in
         docker.generate_proxy_template)

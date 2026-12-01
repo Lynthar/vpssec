@@ -1018,6 +1018,10 @@ _ssh_rescue_allow_firewall() {
         none)
             : # no active firewall: the rescue port is reachable, nothing to do
             ;;
+        partial)
+            # No firewall, but one of its rules may still drop the rescue port's packets.
+            tty_warn "$(i18n 'ssh.rescue_fw_partial' "port=$SSH_RESCUE_PORT")"
+            ;;
         unknown)
             # The firewall query failed: no rule is added, and the operator is
             # told why the reachability check below is the one that matters.

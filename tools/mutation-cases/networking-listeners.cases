@@ -43,3 +43,47 @@ run_case "ephemeral/unreadable-takes-all" 1 \
 run_case "ephemeral/note-dropped" 1 \
     '        check_emit "networking.udp_ephemeral_sockets" info failed \' \
     '        : \'
+
+# DHCP clients, by protocol and port: one of the two dropped, the protocol ignored
+# (TCP on 68 or 546 exempt too), or netstat's udp6 no longer read as UDP.
+run_case "dhcp/v6-client-scored" 1 \
+    '    [[ "${1%6}/$2" == udp/68 || "${1%6}/$2" == udp/546 ]]' \
+    '    [[ "${1%6}/$2" == udp/68 ]]'
+
+run_case "dhcp/v4-client-scored" 1 \
+    '    [[ "${1%6}/$2" == udp/68 || "${1%6}/$2" == udp/546 ]]' \
+    '    [[ "${1%6}/$2" == udp/546 ]]'
+
+run_case "dhcp/any-protocol-exempt" 1 \
+    '    [[ "${1%6}/$2" == udp/68 || "${1%6}/$2" == udp/546 ]]' \
+    '    [[ "$2" == 68 || "$2" == 546 ]]'
+
+run_case "dhcp/udp6-unread" 1 \
+    '    [[ "${1%6}/$2" == udp/68 || "${1%6}/$2" == udp/546 ]]' \
+    '    [[ "$1/$2" == udp/68 || "$1/$2" == udp/546 ]]'
+
+run_case "dhcp/exemption-dropped" 1 \
+    '        _net_dhcp_client_port "$proto" "$port" && continue' \
+    '        :'
+
+# 1:1 NAT clouds: the default route's private address judged private again, on
+# every cloud, or the note on it said of lists that do not hold it, or never.
+run_case "nat/address-unused" 1 \
+    '                [[ -n "$nat" && "$ip" == "$nat" ]] || _net_specific_addr_is_public "$family" "$ip" || continue' \
+    '                _net_specific_addr_is_public "$family" "$ip" || continue'
+
+run_case "nat/every-cloud" 1 \
+    '    [[ "$(vpssec_cloud_tier)" == tier1 ]] || return 0' \
+    '    :'
+
+run_case "nat/address-lost" 1 \
+    '        && echo "${BASH_REMATCH[1]}"' \
+    '        && echo ""'
+
+run_case "nat/note-everywhere" 1 \
+    '    [[ -n "$2" && "$1" == *"@$2 "* ]] && printf '"' %s'"' "$(i18n '"'networking.nat_address_note'"' "addr=$2")"' \
+    '    [[ -n "$2" ]] && printf '"' %s'"' "$(i18n '"'networking.nat_address_note'"' "addr=$2")"'
+
+run_case "nat/note-never" 2 \
+    '    nat=$(_net_nat_public_addr)' \
+    '    nat=""'
