@@ -292,6 +292,13 @@ _vpssec_refute() {
     return 0
 }
 
+# The checks recorded so far as sorted "<id> <status> <severity>" lines, only those
+# whose id starts with $1 when given: what a table of expected emissions is compared to.
+_vpssec_emitted() {
+    jq -r --arg p "${1:-}" '.[] | select(.id | startswith($p)) | "\(.id) \(.status) \(.severity)"' \
+        "$STATE_CHECKS_FILE" | LC_ALL=C sort
+}
+
 # Run the shell command $3 on a pseudo-terminal that types $1, then stays open
 # and silent for $2 seconds. Killed after 60s, status 124: a prompt that loops, or
 # never sees end-of-file through script(1), would otherwise hang the suite for good.

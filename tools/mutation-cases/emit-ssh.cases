@@ -1,0 +1,62 @@
+# Mutation cases: tests/test_emit_ssh.bats against modules/ssh.sh.
+# mutate-suite: modules/ssh.sh tests/test_emit_ssh.bats
+
+# Root login with passwords on reported at the key-only severity.
+run_case "emit-ssh/root-password-graded-medium" 1 \
+    '        local sev="high"' \
+    '        local sev="medium"'
+
+# Root login with every password path off left at high.
+run_case "emit-ssh/root-keyonly-graded-high" 1 \
+    '            sev="medium"' \
+    '            sev="high"'
+
+# Only keyboard-interactive decides the severity, so PasswordAuthentication yes reads as key-only.
+run_case "emit-ssh/root-severity-ignores-password-auth" 1 \
+    '        if ! _ssh_password_auth_enabled; then' \
+    '        if ! _ssh_kbdint_password_path; then'
+
+# PermitRootLogin yes recorded as a pass.
+run_case "emit-ssh/root-enabled-passed" 1 \
+    '        check_emit "ssh.root_login_enabled" "$sev" failed \' \
+    '        check_emit "ssh.root_login_enabled" "$sev" passed \'
+
+# PermitRootLogin yes no longer selects the failure: root login is read from another keyword.
+run_case "emit-ssh/root-login-read-from-wrong-key" 1 \
+    '    local value=$(_ssh_get_config "PermitRootLogin" "prohibit-password")' \
+    '    local value=$(_ssh_get_config "PermitEmptyPasswords" "prohibit-password")'
+
+# PermitRootLogin no graded as info.
+run_case "emit-ssh/root-disabled-graded-info" 1 \
+    '        check_emit "ssh.root_login_disabled" low passed \' \
+    '        check_emit "ssh.root_login_disabled" info passed \'
+
+# Weak algorithms graded medium.
+run_case "emit-ssh/weak-graded-medium" 1 \
+    '        check_emit "ssh.weak_algorithms" low failed \' \
+    '        check_emit "ssh.weak_algorithms" medium failed \'
+
+# Three weak algorithms no longer select the failure.
+run_case "emit-ssh/weak-needs-four" 1 \
+    '    if [[ ${#issues[@]} -gt 0 ]]; then' \
+    '    if [[ ${#issues[@]} -gt 3 ]]; then'
+
+# Modern algorithms graded info.
+run_case "emit-ssh/algorithms-ok-graded-info" 1 \
+    '        check_emit "ssh.algorithms_ok" low passed \' \
+    '        check_emit "ssh.algorithms_ok" info passed \'
+
+# 22 matched as a substring, so port 2200 reads as the default one.
+run_case "emit-ssh/port-matched-as-substring" 1 \
+    "    if grep -qx '22' <<<\"\$ports\"; then" \
+    "    if grep -q '22' <<<\"\$ports\"; then"
+
+# The custom port graded info.
+run_case "emit-ssh/custom-port-graded-info" 1 \
+    '        check_emit "ssh.custom_port" low passed \' \
+    '        check_emit "ssh.custom_port" info passed \'
+
+# Port 22 recorded as a pass.
+run_case "emit-ssh/default-port-passed" 1 \
+    '        check_emit "ssh.default_port" low failed \' \
+    '        check_emit "ssh.default_port" low passed \'

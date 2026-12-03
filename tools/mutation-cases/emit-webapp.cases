@@ -1,0 +1,80 @@
+# Mutation cases: tests/test_emit_webapp.bats against modules/webapp.sh.
+# mutate-suite: modules/webapp.sh tests/test_emit_webapp.bats
+#
+# nginx, curl and apachectl are stubs over a per-test tree; each case moves the status,
+# severity or selecting condition of one pinned check.
+
+# nginx's default for server_tokens read as off: the stock config hides its version.
+run_case "tokens/default-read-as-off" 1 \
+    '                v = (s in own) ? own[s] : (top != "" ? top : "on")' \
+    '                v = (s in own) ? own[s] : (top != "" ? top : "off")'
+
+# server_tokens off in http{} no longer reaches the servers under it.
+run_case "tokens/http-value-ignored" 1 \
+    '        $1 == 0 && $2 == "http" && $3 == "server_tokens" { top = $4; next }' \
+    '        $1 == 0 && $2 == "http" && $3 == "server_tokens" { next }'
+
+run_case "tokens/severity-medium" 1 \
+    '        check_emit "webapp.nginx_server_tokens" low failed \' \
+    '        check_emit "webapp.nginx_server_tokens" medium failed \'
+
+run_case "tokens-ok/severity-low" 1 \
+    '        check_emit "webapp.nginx_server_tokens_ok" info passed \' \
+    '        check_emit "webapp.nginx_server_tokens_ok" low passed \'
+
+run_case "tokens-ok/status-failed" 1 \
+    '        check_emit "webapp.nginx_server_tokens_ok" info passed \' \
+    '        check_emit "webapp.nginx_server_tokens_ok" info failed \'
+
+# HSTS without `always` counted as configured.
+run_case "hsts/always-not-required" 1 \
+    '            if (tolower(w[1]) == "strict-transport-security") { seen = 1; if (w[n] == "always") always = 1 }' \
+    '            if (tolower(w[1]) == "strict-transport-security") { seen = 1; always = 1 }'
+
+run_case "hsts-weak/not-reported" 1 \
+    '    elif [[ "$hsts" == "weak" ]]; then' \
+    '    elif false; then'
+
+run_case "hsts-weak/severity-medium" 1 \
+    '        check_emit "webapp.nginx_hsts_weak" low failed \' \
+    '        check_emit "webapp.nginx_hsts_weak" medium failed \'
+
+run_case "hsts-missing/severity-medium" 1 \
+    '        check_emit "webapp.nginx_hsts_missing" low failed \' \
+    '        check_emit "webapp.nginx_hsts_missing" medium failed \'
+
+# Only the scanned directories are checked: a served certificate outside them is not.
+run_case "cert/served-not-checked" 1 \
+    '    certs=(${served[@]+"${served[@]}"})' \
+    '    certs=()'
+
+# An expired certificate graded like one about to expire.
+run_case "cert/expired-graded-low" 1 \
+    '        echo "$expiring" | grep -q "|expired|" && severity="medium"' \
+    '        :'
+
+# Copies left as *.old are no longer found.
+run_case "backup/old-not-matched" 1 \
+    '            -name "*.old" -o \' \
+    '            -name "*.older" -o \'
+
+run_case "backup/severity-low" 1 \
+    '        check_emit "webapp.backup_files" medium failed \' \
+    '        check_emit "webapp.backup_files" low failed \'
+
+# Options Indexes in the main config no longer looked for.
+run_case "apache-index/main-config-not-read" 1 \
+    '    if grep -q "Options.*Indexes" "$conf" 2>/dev/null; then' \
+    '    if false; then'
+
+run_case "apache-index/severity-low" 1 \
+    '            check_emit "webapp.apache_directory_index" medium failed \' \
+    '            check_emit "webapp.apache_directory_index" low failed \'
+
+run_case "apache-modules/not-reported" 1 \
+    '        if [[ -n "$danger_mods" && "$danger_count" -gt 0 ]]; then' \
+    '        if false; then'
+
+run_case "apache-modules/severity-info" 1 \
+    '            check_emit "webapp.apache_dangerous_modules" low failed \' \
+    '            check_emit "webapp.apache_dangerous_modules" info failed \'

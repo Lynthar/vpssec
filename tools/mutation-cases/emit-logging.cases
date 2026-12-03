@@ -1,0 +1,67 @@
+# Mutation cases: tests/test_emit_logging.bats against modules/logging.sh.
+# mutate-suite: modules/logging.sh tests/test_emit_logging.bats
+
+# A persistent journal recorded as a failure.
+run_case "journald/persistent-recorded-failed" 1 \
+    '        check_emit "logging.journald_persistent" low passed \' \
+    '        check_emit "logging.journald_persistent" low failed \'
+
+# Persistent and volatile swap.
+run_case "journald/verdict-inverted" 1 \
+    '    if _logging_journald_persistent; then' \
+    '    if ! _logging_journald_persistent; then'
+
+# A volatile journal raised a tier.
+run_case "journald/volatile-severity-raised" 1 \
+    '        check_emit "logging.journald_volatile" low failed \' \
+    '        check_emit "logging.journald_volatile" medium failed \'
+
+# Full rotation coverage recorded as a failure.
+run_case "logrotate/ok-recorded-failed" 1 \
+    '            check_emit "logging.logrotate_ok" low passed' \
+    '            check_emit "logging.logrotate_ok" low failed'
+
+# No uncovered log selects the uncovered-logs finding.
+run_case "logrotate/coverage-verdict-inverted" 1 \
+    '        if [[ ${#missing[@]} -eq 0 ]]; then' \
+    '        if [[ ${#missing[@]} -ne 0 ]]; then'
+
+# No logrotate at all regraded to unscored.
+run_case "logrotate/not-configured-regraded" 1 \
+    '        check_emit "logging.logrotate_not_configured" low failed \' \
+    '        check_emit "logging.logrotate_not_configured" info failed \'
+
+# A logrotate without its main config taken as configured.
+run_case "logrotate/conf-not-required" 1 \
+    '    check_command logrotate && [[ -f "$LOGROTATE_CONF" ]]' \
+    '    check_command logrotate'
+
+# A main config without logrotate installed taken as configured.
+run_case "logrotate/binary-not-required" 1 \
+    '    check_command logrotate && [[ -f "$LOGROTATE_CONF" ]]' \
+    '    [[ -f "$LOGROTATE_CONF" ]]'
+
+# A brute-forced day regraded to unscored.
+run_case "ssh-logs/many-regraded" 1 \
+    '        check_emit "logging.ssh_many_failures" low failed \' \
+    '        check_emit "logging.ssh_many_failures" info failed \'
+
+# The many-failures bar raised past 150 attempts.
+run_case "ssh-logs/many-threshold-raised" 1 \
+    '    if ((failed_logins > 100)); then' \
+    '    if ((failed_logins > 200)); then'
+
+# Each rejected connection counted once, however many passwords it tried.
+run_case "ssh-logs/failed-lines-not-counted" 1 \
+    '        / Failed [^ ]+ for / { k = conn(); fails[k]++; seen[k] = 1 }' \
+    '        / Failed [^ ]+ for / { k = conn(); seen[k] = 1 }'
+
+# A quiet day recorded as a failure.
+run_case "ssh-logs/ok-recorded-failed" 1 \
+    '        check_emit "logging.ssh_logs_ok" low passed \' \
+    '        check_emit "logging.ssh_logs_ok" low failed \'
+
+# The some-failures bar lowered under six attempts.
+run_case "ssh-logs/some-threshold-lowered" 1 \
+    '    elif ((failed_logins > 20)); then' \
+    '    elif ((failed_logins > 5)); then'

@@ -1,0 +1,28 @@
+# Mutation cases: tests/test_emit_nginx.bats against modules/nginx.sh.
+# mutate-suite: modules/nginx.sh tests/test_emit_nginx.bats
+#
+# `nginx -T` is a stub printing the stock Debian 12 dump plus one site; each case moves
+# the status, severity or selecting condition of the catchall verdict.
+
+run_case "partial-443/severity-medium" 1 \
+    '            check_emit "nginx.catchall_partial_443" low failed \' \
+    '            check_emit "nginx.catchall_partial_443" medium failed \'
+
+# 443 covered alone no longer selects partial_443: the case falls through to no_catchall.
+run_case "partial-443/not-selected" 1 \
+    '        443only)' \
+    '        443none)'
+
+# ssl_reject_handshake no longer answers unknown names on 443.
+run_case "coverage/reject-handshake-ignored" 1 \
+    '        $3 == "ssl_reject_handshake" && $4 == "on" { rej[$1] = 1 }' \
+    '        $3 == "ssl_reject_handshake" && $4 == "off" { rej[$1] = 1 }'
+
+# A server-level return 444 no longer counts as a catchall on 80.
+run_case "coverage/return-444-ignored" 1 \
+    '        c == "server" && $3 == "return" && $4 ~ /^444( |$)/ { ret[$1] = 1 }' \
+    '        c == "server" && $3 == "return" && $4 ~ /^445( |$)/ { ret[$1] = 1 }'
+
+run_case "catchall-exists/severity-info" 1 \
+    '        check_emit "nginx.catchall_exists" low passed title="$title" desc="$(i18n "$desc_key")"' \
+    '        check_emit "nginx.catchall_exists" info passed title="$title" desc="$(i18n "$desc_key")"'

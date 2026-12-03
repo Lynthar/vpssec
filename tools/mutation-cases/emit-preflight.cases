@@ -1,0 +1,27 @@
+# Mutation cases: tests/test_emit_preflight.bats against modules/preflight.sh.
+# mutate-suite: modules/preflight.sh tests/test_emit_preflight.bats
+
+# An unsupported OS graded info.
+run_case "emit-preflight/os-unsupported-graded-info" 1 \
+    '        check_emit "preflight.os_unsupported" low failed \' \
+    '        check_emit "preflight.os_unsupported" info failed \'
+
+# The support verdict inverted: Debian 10 reads as supported, Debian 13 as not.
+run_case "emit-preflight/os-support-inverted" 1 \
+    '    if is_supported_os; then' \
+    '    if ! is_supported_os; then'
+
+# A supported OS graded info.
+run_case "emit-preflight/os-supported-graded-info" 1 \
+    '        check_emit "preflight.os_supported" low passed \' \
+    '        check_emit "preflight.os_supported" info passed \'
+
+# The listening-port count graded info.
+run_case "emit-preflight/ports-ok-graded-info" 1 \
+    '    check_emit "preflight.ports_ok" low passed \' \
+    '    check_emit "preflight.ports_ok" info passed \'
+
+# The listening-port count recorded as a failure.
+run_case "emit-preflight/ports-ok-failed" 1 \
+    '    check_emit "preflight.ports_ok" low passed \' \
+    '    check_emit "preflight.ports_ok" low failed \'

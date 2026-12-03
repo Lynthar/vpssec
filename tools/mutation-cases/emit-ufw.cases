@@ -1,0 +1,52 @@
+# Mutation cases: tests/test_emit_ufw.bats against modules/ufw.sh.
+# mutate-suite: modules/ufw.sh tests/test_emit_ufw.bats
+
+# An enabled ufw graded info.
+run_case "emit-ufw/enabled-graded-info" 1 \
+    '        check_emit "ufw.enabled" low passed' \
+    '        check_emit "ufw.enabled" info passed'
+
+# Enabled read from the wrong status line: an active ufw reads as disabled, an inactive one as enabled.
+run_case "emit-ufw/enabled-read-inverted" 1 \
+    '    LC_ALL=C ufw status 2>/dev/null | grep -q "Status: active"' \
+    '    LC_ALL=C ufw status 2>/dev/null | grep -q "Status: inactive"'
+
+# A disabled ufw graded low.
+run_case "emit-ufw/disabled-graded-low" 1 \
+    '        check_emit "ufw.disabled" medium failed \' \
+    '        check_emit "ufw.disabled" low failed \'
+
+# SSH allowed graded info.
+run_case "emit-ufw/ssh-allowed-graded-info" 1 \
+    '        check_emit "ufw.ssh_allowed" low passed \' \
+    '        check_emit "ufw.ssh_allowed" info passed \'
+
+# No SSH rule graded high.
+run_case "emit-ufw/no-ssh-rule-graded-high" 1 \
+    '        check_emit "ufw.no_ssh_rule" low failed \' \
+    '        check_emit "ufw.no_ssh_rule" high failed \'
+
+# An sshd port no rule admits no longer selects the failure.
+run_case "emit-ufw/ssh-port-not-required" 1 \
+    '        _ufw_admits_port "$port" || return 1' \
+    '        _ufw_admits_port "$port" || true'
+
+# No permissive rule graded info.
+run_case "emit-ufw/rules-ok-graded-info" 1 \
+    '        check_emit "ufw.rules_ok" low passed \' \
+    '        check_emit "ufw.rules_ok" info passed \'
+
+# Web ports open to anywhere listed for review, so a web-only rule set is no longer clean.
+run_case "emit-ufw/web-ports-reviewed" 1 \
+    "    local open_ok=\" 22 80 443 \$(get_ssh_ports | tr '\\n' ' ')\"" \
+    "    local open_ok=\" 22 \$(get_ssh_ports | tr '\\n' ' ')\""
+
+# MySQL open to anywhere graded medium instead of high.
+run_case "emit-ufw/mysql-not-high" 1 \
+    '            grep -qE "(MySQL|PostgreSQL|Redis|MongoDB|Elasticsearch|Docker)" <<<"$sensitive" && severity=high' \
+    '            grep -qE "(PostgreSQL|Redis|MongoDB|Elasticsearch|Docker)" <<<"$sensitive" && severity=high'
+
+# MySQL's port missing from the sensitive table: 3306 is only listed for review.
+run_case "emit-ufw/mysql-port-not-sensitive" 1 \
+    '        "3306:MySQL"' \
+    '        "13306:MySQL"'

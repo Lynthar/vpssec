@@ -1,0 +1,12 @@
+# Mutation cases: tests/test_emit_filesystem.bats against modules/filesystem.sh.
+# mutate-suite: modules/filesystem.sh tests/test_emit_filesystem.bats
+
+# The unlisted-capabilities notice raised a tier.
+run_case "caps/unavailable-severity-raised" 1 \
+    '        check_emit "filesystem.caps_unavailable" low failed \' \
+    '        check_emit "filesystem.caps_unavailable" medium failed \'
+
+# Capabilities nobody could list recorded as a pass.
+run_case "caps/unavailable-recorded-passed" 1 \
+    '        check_emit "filesystem.caps_unavailable" low failed \' \
+    '        check_emit "filesystem.caps_unavailable" low passed \'

@@ -1,0 +1,44 @@
+# Mutation cases: tests/test_emit_docker.bats against modules/docker.sh.
+# mutate-suite: modules/docker.sh tests/test_emit_docker.bats
+#
+# `docker` is a stub answering for a JSON file per container; each case moves the
+# status, severity or selecting condition of one pinned check.
+
+# Privileged read from a field docker inspect does not have: no container is privileged.
+run_case "privileged/field-misread" 1 \
+    '        if _docker inspect "$container" 2>/dev/null | jq -e '"'"'.[0].HostConfig.Privileged == true'"'"' &>/dev/null; then' \
+    '        if _docker inspect "$container" 2>/dev/null | jq -e '"'"'.[0].Privileged == true'"'"' &>/dev/null; then'
+
+run_case "privileged/severity-high" 1 \
+    '        check_emit "docker.privileged_containers" medium failed \' \
+    '        check_emit "docker.privileged_containers" high failed \'
+
+run_case "no-privileged/severity-info" 1 \
+    '        check_emit "docker.no_privileged" low passed' \
+    '        check_emit "docker.no_privileged" info passed'
+
+# Compared with the wrong mode: a --network=host container passes.
+run_case "host-network/mode-misread" 1 \
+    '        if [[ "$mode" == "host" ]]; then' \
+    '        if [[ "$mode" == "bridge" ]]; then'
+
+run_case "host-network/severity-low" 1 \
+    '        check_emit "docker.host_network_used" medium failed \' \
+    '        check_emit "docker.host_network_used" low failed \'
+
+run_case "no-host-network/status-failed" 1 \
+    '        check_emit "docker.no_host_network" low passed' \
+    '        check_emit "docker.no_host_network" low failed'
+
+# Memory 0 is docker's "unlimited"; an empty answer never comes back for a running container.
+run_case "memory/unlimited-misread" 1 \
+    '        if [[ "$mem" == "0" ]]; then' \
+    '        if [[ "$mem" == "" ]]; then'
+
+run_case "memory/severity-info" 1 \
+    '        check_emit "docker.unlimited_memory" low failed \' \
+    '        check_emit "docker.unlimited_memory" info failed \'
+
+run_case "memory-limits-set/severity-info" 1 \
+    '        check_emit "docker.memory_limits_set" low passed' \
+    '        check_emit "docker.memory_limits_set" info passed'

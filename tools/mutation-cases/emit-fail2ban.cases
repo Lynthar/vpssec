@@ -1,0 +1,17 @@
+# Mutation cases: tests/test_emit_fail2ban.bats against modules/fail2ban.sh.
+# mutate-suite: modules/fail2ban.sh tests/test_emit_fail2ban.bats
+
+# A missing SSH jail graded medium.
+run_case "emit-fail2ban/ssh-jail-disabled-graded-medium" 1 \
+    '        check_emit "fail2ban.ssh_jail_disabled" low failed \' \
+    '        check_emit "fail2ban.ssh_jail_disabled" medium failed \'
+
+# A missing SSH jail recorded as a pass.
+run_case "emit-fail2ban/ssh-jail-disabled-passed" 1 \
+    '        check_emit "fail2ban.ssh_jail_disabled" low failed \' \
+    '        check_emit "fail2ban.ssh_jail_disabled" low passed \'
+
+# The server's overall status taken for the sshd jail's: any running jail reads as the SSH one.
+run_case "emit-fail2ban/any-jail-read-as-sshd" 1 \
+    '    fail2ban-client status sshd &>/dev/null || \' \
+    '    fail2ban-client status &>/dev/null || \'

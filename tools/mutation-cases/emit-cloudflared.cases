@@ -1,0 +1,32 @@
+# Mutation cases: tests/test_emit_cloudflared.bats against modules/cloudflared.sh.
+# mutate-suite: modules/cloudflared.sh tests/test_emit_cloudflared.bats
+
+# An active service graded info.
+run_case "emit-cloudflared/service-active-graded-info" 1 \
+    '        check_emit "cloudflared.service_active" low passed' \
+    '        check_emit "cloudflared.service_active" info passed'
+
+# The cloudflared unit never asked: an active service falls through to its running process.
+run_case "emit-cloudflared/unit-not-asked" 1 \
+    '    if systemctl is-active --quiet "$CLOUDFLARED_SERVICE" 2>/dev/null; then' \
+    '    if false; then'
+
+# A hand-started tunnel graded info.
+run_case "emit-cloudflared/tunnel-running-graded-info" 1 \
+    '        check_emit "cloudflared.tunnel_running" low passed \' \
+    '        check_emit "cloudflared.tunnel_running" info passed \'
+
+# The tunnel process looked up by exact name instead of command line: a running tunnel goes unseen.
+run_case "emit-cloudflared/tunnel-matched-by-name" 1 \
+    '    pgrep -f "cloudflared.*tunnel" &>/dev/null' \
+    '    pgrep -x "cloudflared.*tunnel" &>/dev/null'
+
+# A stopped service graded info.
+run_case "emit-cloudflared/service-inactive-graded-info" 1 \
+    '        check_emit "cloudflared.service_inactive" low failed \' \
+    '        check_emit "cloudflared.service_inactive" info failed \'
+
+# A stopped service recorded as a pass.
+run_case "emit-cloudflared/service-inactive-passed" 1 \
+    '        check_emit "cloudflared.service_inactive" low failed \' \
+    '        check_emit "cloudflared.service_inactive" low passed \'

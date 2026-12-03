@@ -14,12 +14,12 @@ _classified_fix_ids() {
     { _map_keys FIX_SAFE; _map_keys FIX_CONFIRM; _map_keys FIX_RISKY; } | sort -u
 }
 
-# One line per emitted check, "<id>\t<fix>\t<status>" (status when literal). Sites: `check_emit "<id>" …` /
-# `_malware_emit_finding "<id>" …` with a `fix="…"` continuation line; rows of
+# One line per emitted check, "<id>\t<fix>\t<status>\t<severity>" (the last two as the site spells them). Sites:
+# `check_emit "<id>" …` / `_malware_emit_finding "<id>" …` with a `fix="…"` continuation line; rows of
 # ssh.sh's SSH_DIRECTIVE_CHECKS; core/state.sh's hand-serialised fallback block.
 _emitted_sites() {
     awk '
-        function flush() { if (id != "") print id "\t" fix "\t" st; id = ""; fix = ""; st = "" }
+        function flush() { if (id != "") print id "\t" fix "\t" st "\t" sev; id = ""; fix = ""; st = ""; sev = "" }
         /create_check_json/ { flush(); old = 1; n = 0; next }
         old {
             n++
@@ -36,7 +36,7 @@ _emitted_sites() {
         }
         match($0, /(^|[ \t])(check_emit|_malware_emit_finding) "[a-zA-Z0-9_.]+"/) {
             flush(); split(substr($0, RSTART, RLENGTH), q, "\""); id = q[2]
-            split(substr($0, RSTART + RLENGTH), w, " "); st = w[2]
+            split(substr($0, RSTART + RLENGTH), w, " "); sev = w[1]; st = w[2]
         }
         id != "" && match($0, /(^|[ \t])fix="[a-zA-Z0-9_.]+"/) {
             split(substr($0, RSTART, RLENGTH), q, "\""); fix = q[2]
@@ -316,6 +316,37 @@ _emitted_check_ids() {
         echo "Emitted check id with no CHECK_SCORE_CATEGORY entry (register it,"
         echo "as \"info\" if it must not move the score):"
         echo "  ${missing//$'\n'/ }"
+        false
+    fi
+}
+
+# "<id>\t<score category>\t<severity status>[, …]" per check id, sorted: one entry per
+# distinct emit site, a computed value shown as the site spells it, "-" for none.
+_check_id_snapshot() {
+    {
+        bash -c 'source "$1"; for k in "${!CHECK_SCORE_CATEGORY[@]}"; do
+            printf "C\t%s\t%s\n" "$k" "${CHECK_SCORE_CATEGORY[$k]}"; done' _ "$SL"
+        _emitted_sites "$REPO"/modules/*.sh "$REPO"/core/*.sh | awk -F'\t' '
+            { printf "E\t%s\t%s %s\n", $1, ($4 == "" ? "-" : $4), ($3 == "" ? "-" : $3) }'
+    } | LC_ALL=C sort -u | awk -F'\t' '
+        $1 == "C" { cat[$2] = $3; ids[$2] = 1; next }
+        # Tested before the assignment: mawk 1.3.4 creates at[$2] first, then every line leads with ", ".
+        { s = ($2 in at) ? at[$2] ", " $3 : $3; at[$2] = s; ids[$2] = 1 }
+        END { for (i in ids) print i "\t" ((i in cat) ? cat[i] : "-") "\t" ((i in at) ? at[i] : "-") }
+    ' | LC_ALL=C sort
+}
+
+@test "check ids, their score categories and emitted severities match the snapshot" {
+    # Reports, SARIF and the score are keyed on these, so each changed line is a
+    # change users see: edit tests/fixtures/check-ids.tsv by hand to match it.
+    local want got
+    want=$(<"$REPO/tests/fixtures/check-ids.tsv")
+    got=$(_check_id_snapshot)
+    if [[ "$got" != "$want" ]]; then
+        echo "In the snapshot only:"
+        LC_ALL=C comm -23 <(printf '%s\n' "$want") <(printf '%s\n' "$got")
+        echo "In the code only:"
+        LC_ALL=C comm -13 <(printf '%s\n' "$want") <(printf '%s\n' "$got")
         false
     fi
 }

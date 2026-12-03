@@ -1,0 +1,22 @@
+# Mutation cases: tests/test_emit_update.bats against modules/update.sh.
+# mutate-suite: modules/update.sh tests/test_emit_update.bats
+
+# A held package lock regraded to unscored.
+run_case "lock/locked-regraded" 1 \
+    '        check_emit "update.apt_locked" low failed \' \
+    '        check_emit "update.apt_locked" info failed \'
+
+# A held package lock recorded as a pass.
+run_case "lock/locked-recorded-passed" 1 \
+    '        check_emit "update.apt_locked" low failed \' \
+    '        check_emit "update.apt_locked" low passed \'
+
+# Held and free swap.
+run_case "lock/verdict-inverted" 1 \
+    '    if (( lock_rc == 0 )); then' \
+    '    if (( lock_rc == 1 )); then'
+
+# A free package lock recorded as a failure.
+run_case "lock/available-recorded-failed" 1 \
+    '        check_emit "update.apt_available" low passed' \
+    '        check_emit "update.apt_available" low failed'

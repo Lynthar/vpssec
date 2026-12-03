@@ -1,0 +1,22 @@
+# Mutation cases: tests/test_emit_cloud.bats against modules/cloud.sh.
+# mutate-suite: modules/cloud.sh tests/test_emit_cloud.bats
+
+# A rule naming the metadata address graded low.
+run_case "emit-cloud/imds-restricted-graded-low" 1 \
+    '            check_emit "cloud.imds_restricted" info passed' \
+    '            check_emit "cloud.imds_restricted" low passed'
+
+# No rule naming the metadata address graded medium.
+run_case "emit-cloud/imds-unrestricted-graded-medium" 1 \
+    '            check_emit "cloud.imds_unrestricted" low failed \' \
+    '            check_emit "cloud.imds_unrestricted" medium failed \'
+
+# Only Alibaba's metadata address looked for: a rule on 169.254.169.254 goes unseen.
+run_case "emit-cloud/link-local-imds-not-matched" 1 \
+    "    grep -qE '169\\.254\\.169\\.254|100\\.100\\.100\\.200' <<<\"\$rules\"" \
+    "    grep -qE '100\\.100\\.100\\.200' <<<\"\$rules\""
+
+# The iptables ruleset never read.
+run_case "emit-cloud/iptables-not-read" 1 \
+    "    if check_command iptables-save; then rules+=\$(iptables-save 2>/dev/null || true)\$'\\n'; fi" \
+    '    :'

@@ -1,0 +1,67 @@
+# Mutation cases: tests/test_emit_kernel.bats against modules/kernel.sh.
+# mutate-suite: modules/kernel.sh tests/test_emit_kernel.bats
+
+# A restricted core-dump setup recorded as a failure.
+run_case "core-dump/ok-recorded-failed" 1 \
+    '        check_emit "kernel.core_dump_ok" low passed \' \
+    '        check_emit "kernel.core_dump_ok" low failed \'
+
+# Pass and fail swap: an empty issue list selects the failure.
+run_case "core-dump/branch-inverted" 1 \
+    '    if [[ -z "$issues" ]]; then' \
+    '    if [[ -n "$issues" ]]; then'
+
+# Unrestricted core dumps raised a tier.
+run_case "core-dump/enabled-severity-raised" 1 \
+    '        check_emit "kernel.core_dump_enabled" low failed \' \
+    '        check_emit "kernel.core_dump_enabled" medium failed \'
+
+# fs.suid_dumpable=0 counted as the issue and any other value as fine.
+run_case "core-dump/suid-dumpable-inverted" 1 \
+    '            if [[ "$suid_dump" != "0" ]]; then' \
+    '            if [[ "$suid_dump" == "0" ]]; then'
+
+# Hardened kernel params recorded as a failure.
+run_case "kernel-params/ok-recorded-failed" 1 \
+    '        check_emit "kernel.kernel_params_ok" low passed \' \
+    '        check_emit "kernel.kernel_params_ok" low failed \'
+
+# Weak kernel params raised a tier.
+run_case "kernel-params/weak-severity-raised" 1 \
+    '        check_emit "kernel.kernel_params_weak" low failed \' \
+    '        check_emit "kernel.kernel_params_weak" medium failed \'
+
+# The kernel-param check judges the net.* table instead of its own keys.
+run_case "kernel-params/wrong-scope-scanned" 1 \
+    '    scan=$(_kernel_param_scan "$KERNEL_SYS_SCOPE")' \
+    '    scan=$(_kernel_param_scan "$KERNEL_NET_SCOPE")'
+
+# Every host taken for a container, whose kernel params are the host's to report.
+run_case "kernel-params/always-in-container" 1 \
+    '    detect_container >/dev/null && in_container=true' \
+    '    in_container=true'
+
+# An idle, hardened IPv6 stack recorded as a failure.
+run_case "ipv6/enabled-unused-recorded-failed" 1 \
+    '            check_emit "kernel.ipv6_enabled_unused" low passed \' \
+    '            check_emit "kernel.ipv6_enabled_unused" low failed \'
+
+# An idle IPv6 stack's pass raised a tier.
+run_case "ipv6/enabled-unused-severity-raised" 1 \
+    '            check_emit "kernel.ipv6_enabled_unused" low passed \' \
+    '            check_emit "kernel.ipv6_enabled_unused" medium passed \'
+
+# An idle stack passes only when it has issues.
+run_case "ipv6/unused-verdict-inverted" 1 \
+    '        if ! _kernel_ipv6_issues_ok no "$issue_count"; then' \
+    '        if _kernel_ipv6_issues_ok no "$issue_count"; then'
+
+# An idle stack fails even with no issue at all.
+run_case "ipv6/unused-allowance-gone" 1 \
+    '        (( $2 <= 2 ))' \
+    '        (( $2 < 0 ))'
+
+# IPv6 taken to be in use whether or not a global address exists.
+run_case "ipv6/always-in-use" 1 \
+    '    ip -6 addr show scope global 2>/dev/null | grep -q "inet6" 2>/dev/null' \
+    '    true'

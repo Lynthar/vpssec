@@ -1,0 +1,27 @@
+# Mutation cases: tests/test_emit_timezone.bats against modules/timezone.sh.
+# mutate-suite: modules/timezone.sh tests/test_emit_timezone.bats
+
+# A configured zone regraded to unscored.
+run_case "current/configured-regraded" 1 \
+    '        check_emit "timezone.configured" low passed \' \
+    '        check_emit "timezone.configured" info passed \'
+
+# A configured zone recorded as a failure.
+run_case "current/configured-recorded-failed" 1 \
+    '        check_emit "timezone.configured" low passed \' \
+    '        check_emit "timezone.configured" low failed \'
+
+# Every configured zone reported as UTC.
+run_case "current/every-zone-utc" 1 \
+    '    if [[ "$current_tz" == "UTC" || "$current_tz" == "Etc/UTC" ]]; then' \
+    '    if [[ -n "$current_tz" ]]; then'
+
+# No timezone regraded to unscored.
+run_case "current/not-configured-regraded" 1 \
+    '        check_emit "timezone.not_configured" low failed \' \
+    '        check_emit "timezone.not_configured" info failed \'
+
+# An empty timezone taken as configured.
+run_case "current/empty-zone-accepted" 1 \
+    '    if [[ -z "$current_tz" ]]; then' \
+    '    if [[ -z "${current_tz}x" ]]; then'
