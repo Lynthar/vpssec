@@ -867,15 +867,53 @@ _guide_resume() {
 }
 
 # Guide mode main flow
-# The text menu's tag for a fix's safety class. Only the three applicable
-# classes reach that menu: get_available_fixes drops alert_only, and an
-# unclassified fix_id is a CI failure, not a menu entry.
+# The localized tag of a fix's safety class; $2 = plain leaves out the colour.
+# Only three classes reach the fix lists: get_available_fixes drops alert_only,
+# and an unclassified fix_id is a CI failure, not a menu entry.
 _guide_safety_tag() {
+    local tag colour
     case "$1" in
-        safe)    printf '%s' "${GREEN}$(i18n 'guide.tag_safe')${NC}" ;;
-        confirm) printf '%s' "${YELLOW}$(i18n 'guide.tag_confirm')${NC}" ;;
-        risky)   printf '%s' "${RED}$(i18n 'guide.tag_risky')${NC}" ;;
+        safe)    tag=$(i18n 'guide.tag_safe') colour="$GREEN" ;;
+        confirm) tag=$(i18n 'guide.tag_confirm') colour="$YELLOW" ;;
+        risky)   tag=$(i18n 'guide.tag_risky') colour="$RED" ;;
+        *)       return 0 ;;
     esac
+    if [[ "${2:-}" == plain ]]; then printf '%s' "$tag"; else printf '%s' "${colour}${tag}${NC}"; fi
+}
+
+# The text menu's answer as fix ids from the numbered list $@: numbers split by
+# spaces or commas, or "all". Anything else is named and the question asked
+# again, as is an empty answer; "q" or no terminal to read from selects nothing.
+_guide_read_selection() {
+    local -a ids=("$@") picked=() words=()
+    local line word bad
+    while :; do
+        tty_say "$(i18n 'guide.enter_numbers')"
+        tty_say -n "> "
+        read -r line 2>/dev/null </dev/tty || return 0
+        IFS=', ' read -ra words <<<"$line"
+        picked=() bad=0
+        for word in ${words[@]+"${words[@]}"}; do
+            if [[ "${word,,}" == q ]]; then
+                return 0
+            elif [[ "${word,,}" == all ]]; then
+                picked+=("${ids[@]}")
+            # 10#: a leading zero is not octal, and 0 is not the last entry.
+            elif [[ "$word" =~ ^[0-9]{1,9}$ ]] && (( 10#$word >= 1 && 10#$word <= ${#ids[@]} )); then
+                picked+=("${ids[10#$word - 1]}")
+            else
+                tty_warn "$(i18n 'guide.selection_invalid' "word=$word" "max=${#ids[@]}")"
+                bad=1
+            fi
+        done
+        if (( bad )); then
+            continue
+        elif (( ${#picked[@]} )); then
+            printf '%s ' "${picked[@]}"
+            return 0
+        fi
+        tty_say "$(i18n 'guide.selection_empty')"
+    done
 }
 
 guide_mode() {
@@ -1011,45 +1049,22 @@ guide_mode() {
         selected_fixes=$(tui_select_fixes fix_array)
     else
         # Text mode - show numbered list
-        local i=1
+        local i=1 fix_id title severity safety
+        local -a listed=()
         tty_say ""
         while read -r fix; do
-            local fix_id=$(echo "$fix" | jq -r '.fix_id')
-            local title=$(echo "$fix" | jq -r '.title')
-            local severity=$(echo "$fix" | jq -r '.severity')
-            local safety=$(echo "$fix" | jq -r '.safety // "unknown"')
-
-            local prefix=""
-            case "$severity" in
-                high)   prefix="${RED}[!]${NC}" ;;
-                medium) prefix="${YELLOW}[*]${NC}" ;;
-                low)    prefix="${BLUE}[-]${NC}" ;;
-            esac
-
-            tty_say "  $i) $prefix $title $(_guide_safety_tag "$safety")"
+            fix_id=$(echo "$fix" | jq -r '.fix_id')
+            title=$(echo "$fix" | jq -r '.title')
+            severity=$(echo "$fix" | jq -r '.severity')
+            safety=$(echo "$fix" | jq -r '.safety // "unknown"')
+            listed+=("$fix_id")
+            tty_say "  $i) $(severity_mark "$severity") $title $(_guide_safety_tag "$safety")"
             ((i++))
         done < <(echo "$fixes" | jq -c '.[]')
 
         tty_say ""
-        tty_say "$(i18n 'guide.enter_numbers')"
-        tty_say -n "> "
-        read -r selection 2>/dev/null </dev/tty || selection=""
-
-        if [[ "$selection" == "all" ]]; then
-            selected_fixes=$(echo "$fixes" | jq -r '.[].fix_id' | tr '\n' ' ')
-        else
-            for num in $selection; do
-                # Lower bound matters: "0" passes ^[0-9]+$ but $((0-1)) is -1,
-                # which jq treats as "last element" — typing 0 silently
-                # selected the final fix in the list.
-                if [[ "$num" =~ ^[0-9]+$ ]] && (( num >= 1 )); then
-                    local fix_id=$(echo "$fixes" | jq -r ".[$((num-1))].fix_id")
-                    if [[ -n "$fix_id" && "$fix_id" != "null" ]]; then
-                        selected_fixes+="$fix_id "
-                    fi
-                fi
-            done
-        fi
+        tty_say "  $(severity_legend)"
+        selected_fixes=$(_guide_read_selection "${listed[@]}")
     fi
 
     if [[ -z "$selected_fixes" ]]; then
@@ -1092,27 +1107,24 @@ guide_mode() {
     echo "" >> "$plan_preview"
     echo "## $(i18n 'guide.select_fixes')" >> "$plan_preview"
     echo "" >> "$plan_preview"
-    # List each fix; append the safety warning for confirm/risky fixes so the
-    # operator sees what will need acknowledgement before the per-fix prompts.
-    local pp_fix pp_id pp_sev pp_title pp_safety pp_warn
+    # Each fix as the selection list showed it, with the warning of a confirm or
+    # risky fix under it: what the per-fix prompts will ask about.
+    local pp_fix pp_id pp_sev pp_title pp_safety pp_tag pp_warn
     while read -r pp_fix; do
         pp_id=$(echo "$pp_fix" | jq -r '.fix_id')
         pp_sev=$(echo "$pp_fix" | jq -r '.severity')
         pp_title=$(echo "$pp_fix" | jq -r '.title')
         pp_safety=$(get_fix_safety "$pp_id" 2>/dev/null || echo "unknown")
-        case "$pp_sev" in
-            high)   pp_sev=$(i18n 'common.high') ;;
-            medium) pp_sev=$(i18n 'common.medium') ;;
-            low)    pp_sev=$(i18n 'common.low') ;;
-            info)   pp_sev=$(i18n 'common.info') ;;
-        esac
+        pp_tag=$(_guide_safety_tag "$pp_safety" plain)
+        echo "- $(severity_mark "$pp_sev" plain) $pp_title ($pp_id)${pp_tag:+ $pp_tag}" >> "$plan_preview"
         if [[ "$pp_safety" == "risky" || "$pp_safety" == "confirm" ]]; then
             pp_warn=$(get_fix_warning "$pp_id" 2>/dev/null || echo "")
-            echo "- [$pp_sev] $pp_title ($pp_id) [$pp_safety${pp_warn:+: $pp_warn}]" >> "$plan_preview"
-        else
-            echo "- [$pp_sev] $pp_title ($pp_id)" >> "$plan_preview"
+            [[ -z "$pp_warn" ]] || echo "    $pp_warn" >> "$plan_preview"
         fi
     done < <(echo "$plan" | jq -c '.fixes[]')
+    echo "" >> "$plan_preview"
+    severity_legend plain >> "$plan_preview"
+    echo "" >> "$plan_preview"
 
     # Under --yes nothing may wait for a key: whiptail would hang `ssh -t … --yes`.
     if tui_available && [[ "${VPSSEC_YES:-0}" != "1" ]]; then

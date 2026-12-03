@@ -154,5 +154,21 @@ run_case "preview/box-never" 1 \
 
 # The text menu's tags back to fixed English.
 run_case "menu/safe-tag-unlocalised" 1 \
-    "        safe)    printf '%s' \"\${GREEN}\$(i18n 'guide.tag_safe')\${NC}\" ;;" \
-    "        safe)    printf '%s' \"\${GREEN}[safe]\${NC}\" ;;"
+    "        safe)    tag=\$(i18n 'guide.tag_safe') colour=\"\$GREEN\" ;;" \
+    "        safe)    tag=\"[safe]\" colour=\"\$GREEN\" ;;"
+
+# The plan review back to the finding's severity as a bracketed label, which
+# read as the fix's risk.
+run_case "preview/severity-as-label" 1 \
+    '        echo "- $(severity_mark "$pp_sev" plain) $pp_title ($pp_id)${pp_tag:+ $pp_tag}" >> "$plan_preview"' \
+    '        echo "- [$pp_sev] $pp_title ($pp_id)" >> "$plan_preview"'
+
+# A confirm fix's warning dropped from the plan it is asked about.
+run_case "preview/warning-dropped" 1 \
+    '            [[ -z "$pp_warn" ]] || echo "    $pp_warn" >> "$plan_preview"' \
+    '            :'
+
+# The text menu back to the checkbox-like brackets.
+run_case "menu/bracket-severity" 1 \
+    '            tty_say "  $i) $(severity_mark "$severity") $title $(_guide_safety_tag "$safety")"' \
+    '            tty_say "  $i) [*] $title $(_guide_safety_tag "$safety")"'

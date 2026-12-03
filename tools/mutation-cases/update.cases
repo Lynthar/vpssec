@@ -82,9 +82,17 @@ run_case "config/writes-the-50-conffile" 1 \
     '    local uu_dropin="$UPDATE_UU_DROPIN"' \
     '    local uu_dropin="${UPDATE_UU_DROPIN%/*}/50unattended-upgrades"'
 
-run_case "config/inherited-origins-not-cleared" 1 \
-    "    printf '%s\\n' '#clear Unattended-Upgrade::Allowed-Origins;' \\" \
-    "    printf '%s\\n' '// no clear' \\"
+# The #clear belongs in apply_security's throwaway config alone: without it the
+# operator's and the distro's origins ride along on a "security only" run.
+run_case "apply/inherited-origins-not-cleared" 1 \
+    "        printf '%s\\n' '#clear Unattended-Upgrade::Allowed-Origins;' \\" \
+    "        printf '%s\\n' '// no clear' \\"
+
+# In the persistent drop-in a #clear drops every origin listed before it, the
+# operator's third-party sources included, and their automatic updates stop.
+run_case "config/drop-in-clears-origins" 1 \
+    "\$(_update_security_origins_conf)\"" \
+    "#clear Unattended-Upgrade::Origins-Pattern; \$(_update_security_origins_conf)\""
 
 # Read after 50, any other key overrides what the operator set there.
 run_case "config/overrides-operator-reboot" 1 \

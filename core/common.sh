@@ -284,6 +284,28 @@ print_item() {
     print_msg "  ${DIM}${SYM_BULLET}${NC} $*"
 }
 
+# A finding's severity as the report draws it and its legend names it: ✗ high,
+# ● medium, ○ anything lower. $2 = plain leaves out the colour (whiptail, files).
+severity_mark() {
+    local glyph colour
+    case "$1" in
+        high)   glyph="✗" colour="$RED" ;;
+        medium) glyph="●" colour="$YELLOW" ;;
+        *)      glyph="○" colour="$BLUE" ;;
+    esac
+    if [[ "${2:-}" == plain ]]; then printf '%s' "$glyph"; else printf '%s' "${colour}${glyph}${NC}"; fi
+}
+
+# "Legend: ✗ high  ● medium  ○ low" in the current language; $1 as severity_mark's $2.
+severity_legend() {
+    local s out
+    out="$(i18n 'report.legend'):"
+    for s in high medium low; do
+        out+=" $(severity_mark "$s" "${1:-}") $(i18n "common.$s") "
+    done
+    printf '%s' "${out% }"
+}
+
 print_severity() {
     # Skip if in quiet scan mode
     [[ "${VPSSEC_QUIET_SCAN:-0}" == "1" ]] && return 0

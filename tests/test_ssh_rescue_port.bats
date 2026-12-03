@@ -245,6 +245,13 @@ _vpssec_holding_rescue() {
     _log_file=/dev/null
     _ssh_rescue_start_watchdog
     local dog="$SSH_RESCUE_WATCHDOG_PID" rescue="$SSH_RESCUE_PID" i
+    # A child killed before it has exec'd sleep, or before the watchdog has set
+    # itself up, runs bats' inherited EXIT trap instead of dying: wait for both.
+    for i in $(seq 1 50); do
+        [[ $(tr '\0' ' ' < "/proc/$rescue/cmdline" 2>/dev/null) != *bats* &&
+           $(readlink "/proc/$dog/fd/2") == /dev/null ]] && break
+        sleep 0.1
+    done
 
     _keeping_bats_traps _ssh_close_rescue_port
     for i in $(seq 1 30); do _alive "$dog" || break; sleep 0.1; done
@@ -263,7 +270,7 @@ _log_file=/dev/null
 VPSSEC_CONFIRM_TIMEOUT=1
 confirm_critical XYZ || echo "rc=\$?"
 SH
-    run bash -c "sleep 5 | script -qec 'bash $BATS_TEST_TMPDIR/probe.sh' /dev/null"
+    run _vpssec_on_pty '' 5 "bash $BATS_TEST_TMPDIR/probe.sh"
     [[ "$output" == *XYZ* ]]
     [[ "$output" == *error.confirm_timeout* ]]
     [[ "$output" == *rc=1* ]]

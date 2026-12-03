@@ -10,7 +10,13 @@ TUI_WIDTH=78
 TUI_HEIGHT=20
 TUI_MENU_HEIGHT=12
 
+# whiptail and dialog decode by the locale's charset: under one that is not UTF-8
+# every Chinese string and severity mark comes out garbled, so the text UI is used.
 tui_detect_backend() {
+    if [[ "$(locale charmap 2>/dev/null)" != "UTF-8" ]]; then
+        TUI_BACKEND=""
+        return 1
+    fi
     if check_command whiptail; then
         TUI_BACKEND="whiptail"
     elif check_command dialog; then
@@ -101,7 +107,7 @@ tui_textbox() {
 # display-only. Tags are deduped — whiptail rejects duplicates.
 tui_select_fixes() {
     local -n fixes_ref=$1
-    local items=() ids=() texts=() states=()
+    local items=() ids=() marks=() titles=() classes=() states=()
     local -A seen=()
 
     for i in "${!fixes_ref[@]}"; do
@@ -109,37 +115,35 @@ tui_select_fixes() {
         local fix_id=$(echo "$fix" | jq -r '.fix_id')
         local title=$(echo "$fix" | jq -r '.title')
         local severity=$(echo "$fix" | jq -r '.severity')
+        local safety=$(echo "$fix" | jq -r '.safety // ""')
 
         [[ -z "$fix_id" || "$fix_id" == "null" ]] && continue
         [[ -n "${seen[$fix_id]:-}" ]] && continue
         seen[$fix_id]=1
 
-        local prefix=""
-        case "$severity" in
-            high)   prefix="[!]" ;;
-            medium) prefix="[*]" ;;
-            low)    prefix="[-]" ;;
-        esac
-
         # Only SAFE starts ticked, so a bare Enter cannot plan a fix that
         # needs confirming.
         local state="off"
-        [[ "$(echo "$fix" | jq -r '.safety // ""')" == "safe" ]] && state="on"
-        ids+=("$fix_id") texts+=("$prefix $title") states+=("$state")
+        [[ "$safety" == "safe" ]] && state="on"
+        ids+=("$fix_id") marks+=("$(severity_mark "$severity" plain)") titles+=("$title")
+        classes+=("$(_guide_safety_tag "$safety" plain)") states+=("$state")
     done
 
     # A row is the check box, the tag column and the text: text past the box in
-    # cells loses the right border, as in tui_textbox.
-    local tag_w=0 id
+    # cells loses the right border, as in tui_textbox. Only the title is cut, so
+    # the safety class at the end of the row always shows.
+    local tag_w=0 id room
     for id in ${ids[@]+"${ids[@]}"}; do
         if (( ${#id} > tag_w )); then tag_w=${#id}; fi
     done
     for i in "${!ids[@]}"; do
-        items+=("${ids[$i]}" "$(truncate_to_width "${texts[$i]}" $(( TUI_WIDTH - 13 - tag_w )))" "${states[$i]}")
+        room=$(( TUI_WIDTH - 13 - tag_w - $(_display_width "${marks[$i]}  ${classes[$i]}") ))
+        items+=("${ids[$i]}" "${marks[$i]} $(truncate_to_width "${titles[$i]}" "$room")${classes[$i]:+ ${classes[$i]}}" "${states[$i]}")
     done
 
     local selected
-    selected=$(tui_checklist "$(i18n 'guide.select_fixes')" "$(i18n 'guide.select_fixes')" "${items[@]}")
+    selected=$(tui_checklist "$(i18n 'guide.select_fixes')" \
+        "$(i18n 'guide.select_fixes')"$'\n'"$(severity_legend plain)" "${items[@]}")
 
     echo "$selected" | tr -d '"'
 }

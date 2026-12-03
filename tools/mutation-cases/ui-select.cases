@@ -23,14 +23,29 @@ run_case "tuiselect/all-preticked" 1 \
 
 # Ticked by the wrong class.
 run_case "tuiselect/preticks-non-safe" 1 \
-    "        [[ \"\$(echo \"\$fix\" | jq -r '.safety // \"\"')\" == \"safe\" ]] && state=\"on\"" \
-    "        [[ \"\$(echo \"\$fix\" | jq -r '.safety // \"\"')\" != \"safe\" ]] && state=\"on\""
+    '        [[ "$safety" == "safe" ]] && state="on"' \
+    '        [[ "$safety" != "safe" ]] && state="on"'
 
 # ---- layout: newt counts code points, a CJK cell is two -----------------------
 
 run_case "tuiselect/text-not-truncated" 1 \
-    '        items+=("${ids[$i]}" "$(truncate_to_width "${texts[$i]}" $(( TUI_WIDTH - 13 - tag_w )))" "${states[$i]}")' \
-    '        items+=("${ids[$i]}" "${texts[$i]}" "${states[$i]}")'
+    '        items+=("${ids[$i]}" "${marks[$i]} $(truncate_to_width "${titles[$i]}" "$room")${classes[$i]:+ ${classes[$i]}}" "${states[$i]}")' \
+    '        items+=("${ids[$i]}" "${marks[$i]} ${titles[$i]}${classes[$i]:+ ${classes[$i]}}" "${states[$i]}")'
+
+# The whole row cut instead of the title: a long title takes the safety class with it.
+run_case "tuiselect/class-cut-off" 1 \
+    '        items+=("${ids[$i]}" "${marks[$i]} $(truncate_to_width "${titles[$i]}" "$room")${classes[$i]:+ ${classes[$i]}}" "${states[$i]}")' \
+    '        items+=("${ids[$i]}" "$(truncate_to_width "${marks[$i]} ${titles[$i]}${classes[$i]:+ ${classes[$i]}}" $(( TUI_WIDTH - 13 - tag_w )))" "${states[$i]}")'
+
+# The room left for the title forgets the mark and the class: the row overruns the box.
+run_case "tuiselect/room-ignores-class" 1 \
+    '        room=$(( TUI_WIDTH - 13 - tag_w - $(_display_width "${marks[$i]}  ${classes[$i]}") ))' \
+    '        room=$(( TUI_WIDTH - 13 - tag_w ))'
+
+# A charset that is not UTF-8 still gets whiptail, and a garbled box.
+run_case "detect/any-charset" 1 \
+    '    if [[ "$(locale charmap 2>/dev/null)" != "UTF-8" ]]; then' \
+    '    if false; then'
 
 run_case "tuiselect/tag-column-ignored" 1 \
     '        if (( ${#id} > tag_w )); then tag_w=${#id}; fi' \

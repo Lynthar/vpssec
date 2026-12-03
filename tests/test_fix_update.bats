@@ -78,24 +78,38 @@ _no_packages_installed() { _vpssec_stub dpkg-query 1; }
     grep -qF 'APT::Periodic::Unattended-Upgrade "1";' "$UPDATE_AUTO_UPGRADES_CONF"
 }
 
-@test "enable: the drop-in clears inherited origins before setting its own" {
-    # Without the #clear lines the distro's own Allowed-Origins stay active and
-    # the "security only" promise is not kept.
+@test "enable: the drop-in adds security origins and nothing else, clearing nothing" {
+    # A #clear here would drop every origin listed before it, the operator's
+    # third-party sources included; any other key would override the
+    # operator's own Automatic-Reboot and the like.
     run _update_fix_enable_unattended
     [ "$status" -eq 0 ]
-    grep -qF '#clear Unattended-Upgrade::Allowed-Origins;' "$UPDATE_UU_DROPIN"
-    grep -qF '#clear Unattended-Upgrade::Origins-Pattern;' "$UPDATE_UU_DROPIN"
+    run grep -vE '^(//|Unattended-Upgrade::Origins-Pattern \{$|    "origin=[^"]*";$|\};$)' "$UPDATE_UU_DROPIN"
+    [ -z "$output" ]
     grep -qF 'Unattended-Upgrade::Origins-Pattern {' "$UPDATE_UU_DROPIN"
 }
 
-@test "enable: the drop-in sets the origin lists and nothing the operator owns" {
-    # It is read after 50unattended-upgrades, so any other key here would
-    # silently override the operator's own Automatic-Reboot and the like.
+@test "enable: with apt's real merge, the origins already listed stay and security is added" {
+    # The distro's 50 and an operator's own part before 52 are what a #clear
+    # in the drop-in used to wipe, silently stopping their automatic updates.
+    [[ -x /usr/bin/apt-config ]] || skip "apt-config is not installed"
+    detect_os() { echo debian; }
+    printf '%s\n' 'Unattended-Upgrade::Origins-Pattern {' \
+        '    "origin=Debian,codename=${distro_codename},label=Debian";' '};' \
+        > "$etc/apt/apt.conf.d/50unattended-upgrades"
+    printf '%s\n' 'Unattended-Upgrade::Origins-Pattern { "site=nginx.org"; };' \
+        'Unattended-Upgrade::Allowed-Origins { "Docker:${distro_codename}"; };' \
+        > "$etc/apt/apt.conf.d/52unattended-upgrades-local"
+    printf 'Dir::Etc "%s/apt/";\nDir::Etc::parts "apt.conf.d";\n' "$etc" > "$BATS_TEST_TMPDIR/apt.conf"
+
     run _update_fix_enable_unattended
     [ "$status" -eq 0 ]
-    run grep -vE '^(//|#clear Unattended-Upgrade::(Allowed-Origins|Origins-Pattern);$|Unattended-Upgrade::Origins-Pattern \{$|    "origin=[^"]*";$|\};$)' "$UPDATE_UU_DROPIN"
-    [ -z "$output" ]
-    grep -qF 'Unattended-Upgrade::Origins-Pattern {' "$UPDATE_UU_DROPIN"
+    local dump
+    dump=$(APT_CONFIG="$BATS_TEST_TMPDIR/apt.conf" /usr/bin/apt-config dump)
+    grep -qF 'Origins-Pattern:: "origin=Debian,codename=${distro_codename},label=Debian";' <<<"$dump"
+    grep -qF 'Origins-Pattern:: "site=nginx.org";' <<<"$dump"
+    grep -qF 'Allowed-Origins:: "Docker:${distro_codename}";' <<<"$dump"
+    grep -qF 'label=Debian-Security";' <<<"$dump"
 }
 
 @test "enable: 50unattended-upgrades is left alone" {

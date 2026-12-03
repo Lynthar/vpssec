@@ -31,15 +31,14 @@ setup() {
     [[ "$(basename "$VPSSEC_SYSCTL_CONF")" > "99-sysctl.conf" ]]
 }
 
-@test "apt: the unattended-upgrades drop-in is read after 50unattended-upgrades" {
-    # Its #clear has to come after the list it clears. apt skips a part named
-    # outside [A-Za-z0-9_.-] or with an extension other than .conf.
-    local LC_ALL=C name
+@test "apt: the unattended-upgrades drop-in has a name apt reads" {
+    # apt skips a part named outside [A-Za-z0-9_.-] or with an extension other
+    # than .conf, and the origins it adds would silently never apply.
+    local name
     name=$(basename "$UPDATE_UU_DROPIN")
     [ "$(dirname "$UPDATE_UU_DROPIN")" = /etc/apt/apt.conf.d ]
     [[ "$name" =~ ^[A-Za-z0-9_.-]+$ ]]
     [[ "$name" != *.* || "$name" == *.conf ]]
-    [[ "$name" > "50unattended-upgrades" ]]
 }
 
 @test "fail2ban: the jail drop-in is a .local in jail.d" {

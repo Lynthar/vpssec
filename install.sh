@@ -450,7 +450,10 @@ echo "Uninstalling vpssec from $INSTALL_DIR ..."
 purge="${VPSSEC_UNINSTALL_PURGE:-}"
 if [[ -z "$purge" ]]; then
     reply=""
-    if read -rp "Also remove state, backups and logs? [y/N] " reply 2>/dev/null </dev/tty; then
+    # The question goes to the terminal the answer comes from: read -p would
+    # write it to stderr, which this has to silence for a run with no terminal.
+    if { printf 'Also remove state, backups and logs? [y/N] ' >/dev/tty &&
+         read -r reply </dev/tty; } 2>/dev/null; then
         :
     else
         # No terminal (piped, cron, CI): keep the data rather than guess.

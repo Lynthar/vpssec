@@ -130,6 +130,27 @@ _uninstaller_unguarded() {
     _vpssec_refute grep -q 'not a recognised vpssec install path' "$BATS_TEST_TMPDIR/unguarded.sh"
 }
 
+@test "uninstaller: on a terminal the question is shown, and the answer is the one typed" {
+    # A prompt that never reaches the screen leaves the cursor waiting on a
+    # blank line, and a blind "y" deletes backups/, the only copy of the old /etc.
+    command -v script >/dev/null || skip "script(1) is not installed"
+    mkdir -p "$fake/backups/20260202_000000"
+    _uninstaller_unguarded
+
+    run _vpssec_on_pty $'n\n' 0 "bash $BATS_TEST_TMPDIR/unguarded.sh"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Also remove state, backups and logs? [y/N]"* ]]
+    [ -d "$fake.data-kept/backups/20260202_000000" ]
+
+    rm -rf "$fake.data-kept"
+    mkdir -p "$fake/backups/20260202_000000"
+    _uninstaller_unguarded
+    run _vpssec_on_pty $'y\n' 0 "bash $BATS_TEST_TMPDIR/unguarded.sh"
+    [ "$status" -eq 0 ]
+    [ ! -e "$fake.data-kept" ]
+    [ ! -e "$fake" ]
+}
+
 @test "uninstaller: keeping data merges into what an earlier uninstall kept" {
     # The earlier session is the only copy of /etc before vpssec first touched it.
     mkdir -p "$fake/backups/20260202_000000" "$fake.data-kept/backups/20250101_000000"

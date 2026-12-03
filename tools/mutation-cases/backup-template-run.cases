@@ -1,0 +1,41 @@
+# Mutation cases: tests/test_backup_template_run.bats against modules/backup.sh.
+# mutate-suite: modules/backup.sh tests/test_backup_template_run.bats
+#
+# Every anchor is a line of a generated script (inside the generators' heredocs);
+# the suite runs those scripts against argv-recording borg and restic stubs.
+
+# ---- borg ------------------------------------------------------------------
+# Prune over every archive in the repository, another host's included.
+run_case "borg/prune-unfiltered" 1 \
+    '    --glob-archives "$ARCHIVE_GLOB" \' \
+    '    --glob-archives "*" \'
+# An unreachable repository is created afresh, on whatever disk is under the path.
+run_case "borg/init-when-unreachable" 1 \
+    "    log \"ERROR: repository not reachable: \$BORG_REPO (create it once with 'borg init', see README)\"" \
+    '    borg init --encryption=repokey "$BORG_REPO"'
+# The public placeholder accepted as a passphrase.
+run_case "borg/placeholder-accepted" 1 \
+    'if [[ "${BORG_PASSPHRASE:-}" == "CHANGE-ME-BEFORE-USE" ]]; then' \
+    'if false; then'
+# A warning stops the run before prune, so old archives are never pruned.
+run_case "borg/warning-stops-prune" 1 \
+    'if (( rc > 1 )); then' \
+    'if (( rc > 0 )); then'
+# A path the host lacks is handed to borg, which warns about it every night.
+run_case "borg/missing-path-kept" 1 \
+    '    if [[ -e "$p" ]]; then PATHS+=("$p"); else log "Skipping $p: not present"; fi' \
+    '    PATHS+=("$p")'
+
+# ---- restic ----------------------------------------------------------------
+run_case "restic/forget-any-host" 1 \
+    '    --host "$(hostname)" \' \
+    '    --compact \'
+run_case "restic/forget-any-tag" 1 \
+    '    --tag "$BACKUP_TAG" \' \
+    '    --compact \'
+run_case "restic/init-when-unreachable" 1 \
+    "    log \"ERROR: repository not reachable: \$RESTIC_REPOSITORY (create it once with 'restic init', see README)\"" \
+    '    restic init'
+run_case "restic/incomplete-stops-prune" 1 \
+    'if (( rc != 0 && rc != 3 )); then' \
+    'if (( rc != 0 )); then'

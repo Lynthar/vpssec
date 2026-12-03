@@ -34,8 +34,7 @@ SH
 _on_terminal() {
     command -v script >/dev/null || skip "script(1) not installed"
     _probe "$2"
-    printf '%s' "$1" > "$BATS_TEST_TMPDIR/typed"
-    bash -c "(cat '$BATS_TEST_TMPDIR/typed'; sleep 3) | script -qec 'bash $BATS_TEST_TMPDIR/probe.sh' /dev/null"
+    _vpssec_on_pty "$1" 3 "bash $BATS_TEST_TMPDIR/probe.sh"
 }
 
 # Run $1 with no controlling terminal at all, as under cron or a CI job.
@@ -97,6 +96,37 @@ _plan_of() {
         | grep -q 'timedatectl set-timezone'
     jq -r '.[] | select(.id == "timezone.locale_ok") | .suggestion' "$STATE_CHECKS_FILE" \
         | grep -q 'localectl set-locale'
+}
+
+# ---- choosing from the text menu ------------------------------------------------
+
+# Three answers read in a row from the numbered list f1.fix … f9.fix.
+_select_thrice() {
+    echo 'ids=(f1.fix f2.fix f3.fix f4.fix f5.fix f6.fix f7.fix f8.fix f9.fix)
+for n in 1 2 3; do echo "PICKED<$(_guide_read_selection "${ids[@]}")>"; done'
+}
+
+@test "selection: commas as well as spaces, ALL in any case, and a leading zero are read" {
+    run _on_terminal $'1,3 5\nALL\n09\n' "$(_select_thrice)"
+    [[ "$output" == *"PICKED<f1.fix f3.fix f5.fix >"* ]]
+    [[ "$output" == *"PICKED<f1.fix f2.fix f3.fix f4.fix f5.fix f6.fix f7.fix f8.fix f9.fix >"* ]]
+    [[ "$output" == *"PICKED<f9.fix >"* ]]
+    _vpssec_refute grep -q 'value too great' <<<"$output"
+}
+
+@test "selection: what it cannot read is named and asked again, never taken as a cancel" {
+    # Each of these used to end the run as "cancelled", exit 0, the audit wasted.
+    # A good number beside a bad word is not taken either: the line is asked again.
+    run _on_terminal $'2 x\n2-3\n99\n0\n\n2\nq\nq\n' "$(_select_thrice)"
+    [[ "$output" == *"Not understood: 'x'"* ]]
+    [[ "$output" == *"Not understood: '2-3'"* ]]
+    [[ "$output" == *"Not understood: '99'"* ]]
+    [[ "$output" == *"Not understood: '0'"* ]]
+    [[ "$output" == *"Nothing selected"* ]]
+    [ "$(grep -c 'PICKED<f2.fix >' <<<"$output")" -eq 1 ]
+    # q is the way out, and selects nothing.
+    [ "$(grep -c 'PICKED<>' <<<"$output")" -eq 2 ]
+    _vpssec_refute grep -q "Not understood: 'q'" <<<"$output"
 }
 
 # ---- declining is not failing ---------------------------------------------------

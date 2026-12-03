@@ -96,3 +96,13 @@ run_case "keep/log-overwrites-earlier" 1 \
 run_case "keep/log-dropped" 1 \
     '        cat "$INSTALL_DIR/logs/vpssec.log" >> "$keep_dir/logs/vpssec.log"' \
     '        :'
+
+# ---- the question ------------------------------------------------------------
+# The prompt never reaches the screen: the uninstaller waits on a blank line.
+run_case "ask/prompt-not-shown" 1 \
+    "    if { printf 'Also remove state, backups and logs? [y/N] ' >/dev/tty &&" \
+    "    if { printf '' >/dev/tty &&"
+# The answer typed is ignored and the data always kept.
+run_case "ask/answer-not-read" 1 \
+    '         read -r reply </dev/tty; } 2>/dev/null; then' \
+    '         reply=n; } 2>/dev/null; then'

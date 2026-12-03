@@ -260,6 +260,10 @@ KEEP_WEEKLY=4
 KEEP_MONTHLY=12
 KEEP_YEARLY=3
 
+# Snapshots this script makes carry this tag; the retention policy applies to
+# those alone, so other hosts and jobs sharing the repository keep theirs.
+BACKUP_TAG="vpssec-backup"
+
 # Build exclude arguments as array (safe, no eval needed)
 EXCLUDE_ARGS=()
 for pattern in "${EXCLUDE_PATTERNS[@]}"; do
@@ -273,19 +277,30 @@ log() {
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*" | tee -a "$LOG_FILE"
 }
 
-# Initialize repository if needed
-if ! restic snapshots &>/dev/null; then
-    log "Initializing repository..."
-    restic init
+# The repository is created once by hand (README), never here: one this run
+# cannot reach (a disk that did not mount, a network outage) fails the run
+# instead of starting a new, empty repository in its place.
+if ! restic cat config >/dev/null; then
+    log "ERROR: repository not reachable: $RESTIC_REPOSITORY (create it once with 'restic init', see README)"
+    exit 1
 fi
 
 # Run backup (using array expansion - safe, no eval)
 log "Starting backup..."
-restic backup "${BACKUP_PATHS[@]}" "${EXCLUDE_ARGS[@]}" --verbose 2>&1 | tee -a "$LOG_FILE"
+rc=0
+restic backup --tag "$BACKUP_TAG" "${BACKUP_PATHS[@]}" "${EXCLUDE_ARGS[@]}" --verbose 2>&1 \
+    | tee -a "$LOG_FILE" || rc=$?
+# 3 is restic's "snapshot saved, some files could not be read": pruning still runs.
+if (( rc != 0 && rc != 3 )); then
+    log "ERROR: restic backup failed (exit $rc)"
+    exit "$rc"
+fi
 
-# Prune old snapshots
+# Prune old snapshots: this host's, made by this script
 log "Pruning old snapshots..."
 restic forget \
+    --host "$(hostname)" \
+    --tag "$BACKUP_TAG" \
     --keep-last "$KEEP_LAST" \
     --keep-daily "$KEEP_DAILY" \
     --keep-weekly "$KEEP_WEEKLY" \
@@ -299,7 +314,12 @@ if [[ $(date +%u) -eq 7 ]]; then
     restic check 2>&1 | tee -a "$LOG_FILE"
 fi
 
-log "Backup completed successfully"
+if (( rc == 0 )); then
+    log "Backup completed successfully"
+else
+    log "Backup completed with warnings: some files could not be read (see above)"
+fi
+exit "$rc"
 EOF
 
 }
@@ -357,28 +377,53 @@ for pattern in "${EXCLUDE_PATTERNS[@]}"; do
     EXCLUDE_ARGS+=("--exclude" "$pattern")
 done
 
-# Initialize repository if needed
-if ! borg info "$BORG_REPO" &>/dev/null; then
-    log "Initializing repository..."
-    borg init --encryption=repokey "$BORG_REPO"
+if [[ "${BORG_PASSPHRASE:-}" == "CHANGE-ME-BEFORE-USE" ]]; then
+    log "ERROR: BORG_PASSPHRASE is still the placeholder; set a real passphrase first"
+    exit 1
 fi
 
-# Create archive name with timestamp
+# The repository is created once by hand (README), never here: one this run
+# cannot reach (a disk that did not mount, a network outage) fails the run
+# instead of starting a new, empty repository in its place.
+if ! borg info "$BORG_REPO" >/dev/null; then
+    log "ERROR: repository not reachable: $BORG_REPO (create it once with 'borg init', see README)"
+    exit 1
+fi
+
+# A listed path this host does not have is left out: borg would warn about it
+# on every run.
+PATHS=()
+for p in "${BACKUP_PATHS[@]}"; do
+    if [[ -e "$p" ]]; then PATHS+=("$p"); else log "Skipping $p: not present"; fi
+done
+
+# Archives are named <host>-<YYYYmmdd-HHMMSS>; pruning considers only names of
+# exactly that shape, so another host's, another job's or a hand-made archive
+# in the same repository is never deleted.
 ARCHIVE_NAME="$(hostname)-$(date +%Y%m%d-%H%M%S)"
+ARCHIVE_GLOB="$(hostname)-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]"
 
 # Run backup (using array expansion - safe, no eval)
 log "Starting backup: $ARCHIVE_NAME"
+rc=0
 borg create \
     --verbose \
     --stats \
     --compression lz4 \
     "${EXCLUDE_ARGS[@]}" \
     "$BORG_REPO::$ARCHIVE_NAME" \
-    "${BACKUP_PATHS[@]}" 2>&1 | tee -a "$LOG_FILE"
+    "${PATHS[@]}" 2>&1 | tee -a "$LOG_FILE" || rc=$?
+# 1 is borg's "finished with warnings" (a file changed or vanished while read):
+# the archive exists, so pruning still runs. 2 and above is an error.
+if (( rc > 1 )); then
+    log "ERROR: borg create failed (exit $rc)"
+    exit "$rc"
+fi
 
 # Prune old archives
 log "Pruning old archives..."
 borg prune \
+    --glob-archives "$ARCHIVE_GLOB" \
     --keep-last "$KEEP_LAST" \
     --keep-daily "$KEEP_DAILY" \
     --keep-weekly "$KEEP_WEEKLY" \
@@ -388,7 +433,12 @@ borg prune \
 # Compact repository
 borg compact "$BORG_REPO" 2>&1 | tee -a "$LOG_FILE"
 
-log "Backup completed successfully"
+if (( rc == 0 )); then
+    log "Backup completed successfully"
+else
+    log "Backup completed with warnings (see above)"
+fi
+exit "$rc"
 EOF
 
 }
@@ -468,7 +518,15 @@ EOF
    chmod 600 /root/.restic-password
    ```
 
-4. Test backup:
+4. Create the repository, once. The script never creates it: a repository it
+   cannot reach (a disk that did not mount) fails the run instead.
+   ```bash
+   export RESTIC_REPOSITORY="..."   # the value set in the script
+   export RESTIC_PASSWORD_FILE=/root/.restic-password
+   restic init
+   ```
+
+5. Test backup:
    ```bash
    /usr/local/bin/backup.sh
    ```
@@ -484,10 +542,19 @@ EOF
    ```bash
    cp borg-backup.sh /usr/local/bin/backup.sh
    chmod +x /usr/local/bin/backup.sh
-   # Edit and configure repository and paths
+   # Edit and configure repository, passphrase and paths
    ```
 
-3. Test backup:
+3. Create the repository, once, and keep its key and passphrase somewhere off
+   this host. The script never creates it: a repository it cannot reach fails
+   the run instead.
+   ```bash
+   export BORG_PASSPHRASE="..."     # the value set in the script
+   borg init --encryption=repokey /mnt/backup/borg
+   borg key export /mnt/backup/borg /root/borg-key.txt   # copy it off this host
+   ```
+
+4. Test backup:
    ```bash
    /usr/local/bin/backup.sh
    ```

@@ -505,7 +505,7 @@ _update_fix_apply_security() {
     return 1
 }
 
-# The apt.conf lines that leave unattended-upgrade the security origins only.
+# The apt.conf block adding the security origins to unattended-upgrade's list.
 # MUST be Origins-Pattern with codename=/label=: Allowed-Origins matches on
 # Suite, and Debian's is "stable-security", so it matches NOTHING.
 _update_security_origins_conf() {
@@ -519,14 +519,12 @@ _update_security_origins_conf() {
     "origin=Debian,codename=${distro_codename}-security,label=Debian-Security";'
     fi
     # The placeholders were single-quoted: unattended-upgrades expands them.
-    printf '%s\n' '#clear Unattended-Upgrade::Allowed-Origins;' \
-        '#clear Unattended-Upgrade::Origins-Pattern;' \
-        'Unattended-Upgrade::Origins-Pattern {' "$origins" '};'
+    printf '%s\n' 'Unattended-Upgrade::Origins-Pattern {' "$origins" '};'
 }
 
-# A throwaway APT_CONFIG naming the security origins as apt's main config file,
-# which apt reads after every apt.conf.d part, so its #clear wins. Echoes the
-# directory; the caller removes it.
+# A throwaway APT_CONFIG whose main file holds the security origins alone: apt
+# reads it after every apt.conf.d part, so its #clear wins, for this one run.
+# Echoes the directory; the caller removes it.
 _update_security_only_apt_config() {
     local dir
     dir=$(mktemp -d) || return 1
@@ -534,6 +532,8 @@ _update_security_only_apt_config() {
     # including a missing file is a syntax error.
     if {
         [[ -f "$UPDATE_APT_MAIN_CONF" ]] && printf '#include "%s";\n' "$UPDATE_APT_MAIN_CONF"
+        printf '%s\n' '#clear Unattended-Upgrade::Allowed-Origins;' \
+            '#clear Unattended-Upgrade::Origins-Pattern;'
         _update_security_origins_conf
     } > "$dir/security.conf" && printf 'Dir::Etc::main "%s";\n' "$dir/security.conf" > "$dir/apt.conf"; then
         echo "$dir"
@@ -614,19 +614,20 @@ _update_fix_enable_unattended() {
         return 1
     fi
 
-    # A 52- fragment read AFTER 50, never an overwrite of the distro conffile.
+    # A drop-in of vpssec's own, never an overwrite of the distro conffile.
     local uu_dropin="$UPDATE_UU_DROPIN"
 
     # Unconditional, for the reason given above: this drop-in is vpssec's own
     # file, so it never exists on a first run and the rollback needs it
     # recorded as created.
     backup_file "$uu_dropin" >/dev/null || return 1
-    # Origins only: any other key here would override what the operator set
-    # in 50 (Automatic-Reboot, Remove-Unused-Dependencies...).
+    # Adds the security origins and nothing else: no #clear, so the origins the
+    # operator or the distro listed stay in effect, and no other key, which would
+    # override what the operator set in 50 (Automatic-Reboot, Mail...).
     local dropin_text
-    dropin_text="// vpssec: automatic SECURITY upgrades only.
-// Read after 50unattended-upgrades and sets nothing but the origin lists, so
-// the operator's settings there (Mail, Package-Blacklist, ...) still apply.
+    dropin_text="// vpssec: makes sure automatic upgrades include the security origins.
+// Adds to the origin lists set elsewhere, never clears them; every other
+// setting in 50unattended-upgrades (Mail, Package-Blacklist, ...) still applies.
 $(_update_security_origins_conf)"
     if ! write_file_atomic "$uu_dropin" "$dropin_text"; then
         print_error "$(i18n 'update.uu_dropin_write_failed' "file=$uu_dropin")"

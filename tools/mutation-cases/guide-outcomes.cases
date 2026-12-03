@@ -40,3 +40,29 @@ run_case "skipped/none-applied-reads-complete" 1 \
 run_case "menu/rollback-without-reload" 1 \
     '                        _rollback_session "$(basename "$VPSSEC_BACKUP_SESSION")" || true' \
     '                        backup_restore "$(basename "$VPSSEC_BACKUP_SESSION")" || true'
+
+# ---- the text menu's answer ------------------------------------------------------
+# Commas no longer separate: "1,3" is one word nobody can read.
+run_case "select/comma-not-a-separator" 1 \
+    "        IFS=', ' read -ra words <<<\"\$line\"" \
+    "        IFS=' ' read -ra words <<<\"\$line\""
+# "ALL" is junk again.
+run_case "select/all-case-sensitive" 1 \
+    '            elif [[ "${word,,}" == all ]]; then' \
+    '            elif [[ "$word" == all ]]; then'
+# 09 read as octal, 0 as the last entry.
+run_case "select/number-base-and-bounds" 1 \
+    '            elif [[ "$word" =~ ^[0-9]{1,9}$ ]] && (( 10#$word >= 1 && 10#$word <= ${#ids[@]} )); then' \
+    '            elif [[ "$word" =~ ^[0-9]{1,9}$ ]] && (( word <= ${#ids[@]} )); then'
+# A bad word beside a good one is shrugged off and the rest planned.
+run_case "select/bad-word-tolerated" 1 \
+    '                bad=1' \
+    '                :'
+# An empty answer cancels the whole run again.
+run_case "select/empty-cancels" 1 \
+    "        tty_say \"\$(i18n 'guide.selection_empty')\"" \
+    '        return 0'
+# q is no longer the way out.
+run_case "select/q-not-recognised" 1 \
+    '            if [[ "${word,,}" == q ]]; then' \
+    '            if false; then'

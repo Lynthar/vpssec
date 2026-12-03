@@ -96,8 +96,8 @@ declare -gA FIX_CONFIRM=(
     ["fail2ban.enable_ssh_jail"]="Writes /etc/fail2ban/jail.d/99-vpssec-sshd.local; existing files are kept, but it overrides the bantime/findtime/maxretry and log backend you set for the sshd jail in jail.local or jail.d/*.conf (its ignoreip is kept, with loopback and your SSH address added), and sets banaction for every jail to the firewall tool this host has"
 
     # Enables unattended, automatic installation of (security) updates
-    ["update.install_unattended"]="Installs and enables automatic unattended security updates"
-    ["update.enable_unattended"]="Enables automatic unattended installation of security updates"
+    ["update.install_unattended"]="Installs and enables automatic unattended security updates; the package's default origins stay in effect too (on Debian, point releases)"
+    ["update.enable_unattended"]="Enables automatic unattended installation of security updates; origins already listed in 50unattended-upgrades (point releases, sources you added) are installed automatically too"
 
     # Changes what other accounts can read, for a finding that does not score
     ["filesystem.fix_umask"]="Sets UMASK 027 in /etc/login.defs: in sessions that apply it through pam_umask (SSH, su, cron), files root creates from then on are 640 and directories 750, so www-data and other users cannot read what root deploys; a rollback restores login.defs, not the modes of files created meanwhile"

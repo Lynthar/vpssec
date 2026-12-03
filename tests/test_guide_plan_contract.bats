@@ -134,8 +134,46 @@ _checklist_tags_only() {
     mapfile -t rows <<<"$output"
     # 25: ssh.disable_password_auth, the widest tag.
     [ "$(_display_width "${rows[0]}")" -le $(( TUI_WIDTH - 13 - 25 )) ]
-    [[ "${rows[0]}" == "[!] SSH 允许密码登录"*"…" ]]
-    [ "${rows[1]}" = "[*] Firewall off" ]
+    # The title is what gets cut; the safety class at the end still shows.
+    [[ "${rows[0]}" == "✗ SSH 允许密码登录"*"… [confirm]" ]]
+    [ "${rows[1]}" = "● Firewall off [safe]" ]
+}
+
+@test "the fix lists mark severity as the report does, never with a checkbox lookalike" {
+    # [*] for medium read as "already ticked": Enter on it cancelled the run.
+    tui_checklist() { printf 'MSG<%s>\n' "$2"; shift 2; while [[ $# -gt 0 ]]; do printf '%s\n' "$2"; shift 3; done; }
+    local -a fixes=("$CHECK_A" "$CHECK_C")
+    run tui_select_fixes fixes
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Legend: ✗ High  ● Medium  ○ Low"* ]]
+    grep -qx '✗ Title A' <<<"$output"
+    grep -qx '○ Title C' <<<"$output"
+    _vpssec_refute grep -qF -e '[!]' -e '[*]' -e '[-]' <<<"$output"
+
+    # The text menu, which with no terminal to answer it plans nothing.
+    _guide_fix_harness
+    tui_available() { return 1; }
+    FIX_CONFIRM["mod.shared_fix"]="test fixture"
+    export VPSSEC_YES=0
+    run guide_mode
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"1) ✗ Title A [confirm]"* ]]
+    [[ "$output" == *"Legend: ✗ High  ● Medium  ○ Low"* ]]
+    _vpssec_refute grep -qF -e '[!]' -e '[*]' -e '[-]' <<<"$output"
+    _vpssec_refute grep -q "EXEC" <<<"$output"
+}
+
+@test "tui_detect_backend: a locale that is not UTF-8 gets the text UI, not a garbled box" {
+    _vpssec_stub whiptail
+    _vpssec_stub locale 0 ANSI_X3.4-1968
+    run tui_detect_backend
+    [ "$status" -eq 1 ]
+    tui_detect_backend || true
+    [ -z "$TUI_BACKEND" ]
+
+    _vpssec_stub locale 0 UTF-8
+    tui_detect_backend
+    [ "$TUI_BACKEND" = whiptail ]
 }
 
 # whiptail recording its arguments and the text it was handed.
@@ -504,7 +542,7 @@ _guide_fix_harness() {
     run guide_mode
     [ "$status" -eq 0 ]
     _vpssec_refute grep -q "PLAN-BOX-OPENED" <<<"$output"
-    [[ "$output" == *"- [$(i18n 'common.low')] Title C (mod.other_fix)"* ]]
+    [[ "$output" == *"- ○ Title C (mod.other_fix)"* ]]
     [[ "$output" == *"EXEC mod.other_fix "* ]]
 }
 
@@ -519,13 +557,20 @@ _guide_fix_harness() {
     grep -q "PLAN-BOX-OPENED" <<<"$output"
 }
 
-@test "guide_mode: the plan review names severity in the language asked for" {
+@test "guide_mode: the plan review shows each fix's safety class and warning in the language asked for" {
+    # It used to print the finding's severity as a bracketed label ("[低风险]")
+    # that read as the fix's risk, and the class as raw English "[confirm: …]".
     _guide_fix_harness
     i18n_load zh_CN
+    FIX_CONFIRM["mod.other_fix"]="Restarts the widget service"
     export VPSSEC_FIX_IDS="mod.other_fix" VPSSEC_YES=1
     run guide_mode
     [ "$status" -eq 0 ]
-    [[ "$output" == *"- [$(i18n 'common.low')] Title C (mod.other_fix)"* ]]
+    [[ "$output" == *"- ○ Title C (mod.other_fix) [需确认]"* ]]
+    grep -qx '    Restarts the widget service' <<<"$output"
+    [[ "$output" == *"图例: ✗ 高危  ● 中风险  ○ 低风险"* ]]
+    _vpssec_refute grep -q 'confirm:' <<<"$output"
+    _vpssec_refute grep -qF "[$(i18n 'common.low')]" <<<"$output"
 }
 
 @test "guide_mode --fix on a host with nothing to fix is a refusal, not 'complete'" {

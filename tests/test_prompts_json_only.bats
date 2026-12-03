@@ -23,7 +23,7 @@ VPSSEC_CONFIRM_TIMEOUT=1
 out=\$( $1 ) || true
 echo "stdout=[\$out]"
 SH
-    bash -c "sleep 3 | script -qec 'bash $BATS_TEST_TMPDIR/probe.sh' /dev/null"
+    _vpssec_on_pty '' 3 "bash $BATS_TEST_TMPDIR/probe.sh"
 }
 
 @test "confirm_critical under --json-only: the warning reaches the terminal, stdout stays empty" {

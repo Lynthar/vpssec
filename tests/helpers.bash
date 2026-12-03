@@ -292,6 +292,13 @@ _vpssec_refute() {
     return 0
 }
 
+# Run the shell command $3 on a pseudo-terminal that types $1, then stays open
+# and silent for $2 seconds. Killed after 60s, status 124: a prompt that loops, or
+# never sees end-of-file through script(1), would otherwise hang the suite for good.
+_vpssec_on_pty() {
+    { printf '%s' "$1"; sleep "$2"; } | timeout -k 5 60 script -qec "$3" /dev/null
+}
+
 # Open a backup session in the per-test backups dir so a fix's backup_file
 # calls land somewhere assertable and .vpssec_created is exercised the way
 # execute_plan does it.
