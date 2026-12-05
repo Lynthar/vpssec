@@ -15,7 +15,7 @@ setup() {
     state_init
 
     local m
-    for m in filesystem scheduling malware alerts; do
+    for m in filesystem malware alerts; do
         # shellcheck source=/dev/null
         source "$(_vpssec_repo_root)/modules/$m.sh"
     done
@@ -69,7 +69,6 @@ _plant_alerts() {
 
 _run_audits() {
     VPSSEC_QUIET_SCAN=0
-    scheduling_audit
     _fs_audit_cron
     malware_audit
     alerts_audit
@@ -101,7 +100,6 @@ _refute_canary_on_disk() {
     [[ "$output" != *"$CANARY"* ]]
 
     # The findings fired and say where to look; otherwise "no canary" is vacuous.
-    [[ "$(_desc_of scheduling.cron_fetches_internet)" == *"$SPOOL_DIR/deploy:1"* ]]
     [[ "$(_desc_of filesystem.suspicious_cron)" == *"deploy"* ]]
     [[ "$(_desc_of malware.cpu_anomaly)" == *"PID 999999999 (95%): ffmpeg"* ]]
     [ -n "$(_desc_of alerts.configured)" ]

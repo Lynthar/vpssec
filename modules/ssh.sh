@@ -367,7 +367,18 @@ _ssh_get_access_control_info() {
     done
 }
 
-# One line per key file of the admins $@ whose path StrictModes would refuse,
+# Accounts whose key files the permission check reads besides the admins: root and
+# every uid from 1000 up that can log in.
+_ssh_key_file_accounts() {
+    local user uid
+    while IFS=: read -r user _ uid _; do
+        [[ "$user" == root ]] || { [[ "$uid" =~ ^[0-9]+$ ]] && (( uid >= 1000 )); } || continue
+        _ssh_account_can_login "$user" && printf '%s\n' "$user"
+    done < <(getent passwd 2>/dev/null)
+    return 0
+}
+
+# One line per key file of the accounts $@ whose path StrictModes would refuse,
 # over every effective AuthorizedKeysFile. Judged whatever StrictModes says: a
 # path others can write lets them add a key.
 _ssh_check_authkeys_permissions() {
@@ -436,6 +447,9 @@ ssh_audit() {
     print_item "$(i18n 'ssh.check_login_grace_time')"
     _ssh_audit_login_grace_time
 
+    print_item "$(i18n 'ssh.check_client_alive')"
+    _ssh_audit_client_alive
+
     _ssh_audit_directives
     _ssh_audit_match_overrides
 
@@ -474,14 +488,14 @@ _ssh_audit_password_auth() {
 
 _ssh_audit_root_login() {
     if _ssh_root_login_enabled; then
-        # With password auth off, PermitRootLogin=yes exposes root only by
-        # key. Still flagged, but at medium, so the score tracks real
-        # exposure rather than a checkbox.
+        # With password auth off, PermitRootLogin=yes exposes root only by key,
+        # as prohibit-password does. Still flagged, but low, so the score tracks
+        # real exposure rather than a checkbox.
         local sev="high"
         local title_key="ssh.root_login_enabled"
         local info="PermitRootLogin=yes $(i18n 'ssh.root_login_any_desc')"
         if ! _ssh_password_auth_enabled; then
-            sev="medium"
+            sev="low"
             title_key="ssh.root_login_keyonly"
             info="PermitRootLogin=yes; $(i18n 'ssh.root_login_keyonly_desc')"
         fi
@@ -546,22 +560,23 @@ _ssh_audit_admin_user() {
                 suggestion="$(i18n 'ssh.admin_no_key_suggestion' "user=$who")"
             print_severity "low" "$(i18n 'ssh.admin_no_key' "user=$who")"
         fi
-
-        # Every admin, whatever the verdict above: a refused key file is also
-        # why an admin reads as keyless.
-        local perm_issues
-        perm_issues=$(_ssh_check_authkeys_permissions "${admins[@]}")
-        if [[ -n "$perm_issues" ]]; then
-            check_emit "ssh.authkeys_permissions" medium failed \
-                desc="${perm_issues//$'\n'/; }" \
-                suggestion="$(i18n 'ssh.authkeys_permissions_suggestion')"
-            print_severity "medium" "$(i18n 'ssh.authkeys_permissions')"
-        fi
     else
         check_emit "ssh.no_admin_user" low failed \
             desc="$(i18n 'ssh.no_admin_user_desc')" \
             suggestion="$(i18n 'ssh.no_admin_user_suggestion')"
         print_severity "low" "$(i18n 'ssh.no_admin_user')"
+    fi
+
+    # Every admin, whatever the verdict above (a refused key file is also why one
+    # reads as keyless), and root and every other account that can log in.
+    local accounts=() perm_issues
+    mapfile -t accounts < <({ printf '%s\n' "$admin_users"; _ssh_key_file_accounts; } | awk 'NF && !seen[$0]++')
+    perm_issues=$(_ssh_check_authkeys_permissions "${accounts[@]}")
+    if [[ -n "$perm_issues" ]]; then
+        check_emit "ssh.authkeys_permissions" medium failed \
+            desc="${perm_issues//$'\n'/; }" \
+            suggestion="$(i18n 'ssh.authkeys_permissions_suggestion')"
+        print_severity "medium" "$(i18n 'ssh.authkeys_permissions')"
     fi
 }
 
@@ -616,12 +631,7 @@ _ssh_audit_login_grace_time() {
 # Ids are contract names and stay literal; "-" means the shared suggestion / no fix.
 declare -ga SSH_DIRECTIVE_CHECKS=(
     "x11_forwarding|X11Forwarding|no|=|no|ssh.x11_forwarding_disabled|ssh.x11_forwarding_enabled|ssh.x11_forwarding_enabled_suggestion|ssh.disable_x11_forwarding"
-    "allow_tcp_forwarding|AllowTcpForwarding|yes|=|no|ssh.allow_tcp_forwarding_disabled|ssh.allow_tcp_forwarding_enabled|-|-"
-    "client_alive|ClientAliveCountMax|3|<=|2|ssh.client_alive_ok|ssh.client_alive_high|-|-"
-    "log_level|LogLevel|INFO|=|VERBOSE|ssh.log_level_ok|ssh.log_level_low|-|-"
     "max_sessions|MaxSessions|10|<=|10|ssh.max_sessions_ok|ssh.max_sessions_high|-|-"
-    "tcp_keepalive|TCPKeepAlive|yes|=|no|ssh.tcp_keepalive_disabled|ssh.tcp_keepalive_enabled|ssh.tcp_keepalive_enabled_suggestion|-"
-    "agent_forwarding|AllowAgentForwarding|yes|=|no|ssh.agent_forwarding_disabled|ssh.agent_forwarding_enabled|-|-"
     "ignore_rhosts|IgnoreRhosts|yes|=|yes|ssh.ignore_rhosts_ok|ssh.ignore_rhosts_disabled|-|-"
     "strict_modes|StrictModes|yes|=|yes|ssh.strict_modes_ok|ssh.strict_modes_disabled|-|-"
     "permit_user_env|PermitUserEnvironment|no|=|no|ssh.permit_user_env_disabled|ssh.permit_user_env_enabled|-|-"
@@ -642,16 +652,11 @@ _ssh_directive_test() {
 
 # Pass condition of the row named $1, asking sshd for the value.
 _ssh_directive_ok() {
-    local row stem directive default test expect val alive=0
+    local row stem directive default test expect val
     for row in "${SSH_DIRECTIVE_CHECKS[@]}"; do
         IFS='|' read -r stem directive default test expect _ <<< "$row"
         [[ "$stem" == "$1" ]] || continue
         val=$(_ssh_get_config "$directive" "$default")
-        _ssh_client_alive_on && alive=1
-        case "$(_ssh_keepalive_override "$stem" "$val" "$alive")" in
-            ssh.client_alive_disabled)    return 1 ;;
-            ssh.tcp_keepalive_sole_probe) return 0 ;;
-        esac
         _ssh_directive_test "$test" "$expect" "$val"
         return
     done
@@ -666,16 +671,29 @@ _ssh_client_alive_on() {
     [[ "$v" =~ ^[0-9]+$ ]] && (( 10#$v > 0 ))
 }
 
-# The id row $1 (value $2) emits in place of its own while that probe is off ($3 = 0):
-# CountMax counts nothing then, and TCPKeepAlive is all that reaps a dead session, so
-# advising it off as well would keep such sessions forever. Nothing otherwise.
-_ssh_keepalive_override() {
-    (( $3 )) && return 0
-    case "$1" in
-        client_alive)  echo ssh.client_alive_disabled ;;
-        tcp_keepalive) [[ "${2,,}" != yes ]] || echo ssh.tcp_keepalive_sole_probe ;;
-    esac
-    return 0
+# sshd's probe judged, TCPKeepAlive (the kernel's probe, unencrypted) stated in every
+# record: with sshd's probe off it is all that reaps a dead session, so it is never
+# advised off on its own.
+_ssh_audit_client_alive() {
+    local count tcp desc_key=ssh.client_alive_disabled_desc
+    count=$(_ssh_get_config ClientAliveCountMax 3)
+    tcp=$(_ssh_get_config TCPKeepAlive yes)
+    if ! _ssh_client_alive_on; then
+        [[ "${tcp,,}" == yes ]] || desc_key=ssh.client_alive_disabled_no_tcp_desc
+        check_emit "ssh.client_alive_disabled" low failed \
+            desc="$(i18n "$desc_key")" \
+            suggestion="$(i18n 'ssh.client_alive_disabled_suggestion')"
+        print_severity "low" "$(i18n 'ssh.client_alive_disabled')"
+    elif _ssh_directive_test '<=' 2 "$count"; then
+        check_emit "ssh.client_alive_ok" low passed \
+            desc="ClientAliveCountMax=${count}, TCPKeepAlive=${tcp}"
+        print_ok "$(i18n 'ssh.client_alive_ok') ($count)"
+    else
+        check_emit "ssh.client_alive_high" low failed \
+            desc="$(i18n 'ssh.client_alive_high_desc' "val=$count" "tcp=$tcp")" \
+            suggestion="$(i18n 'ssh.suggest_set_directive' "directive=ClientAliveCountMax" "value=2")"
+        print_severity "low" "$(i18n 'ssh.client_alive_high') ($count)"
+    fi
 }
 
 _ssh_x11_forwarding_disabled() {
@@ -685,25 +703,11 @@ _ssh_x11_forwarding_disabled() {
 # One pass over SSH_DIRECTIVE_CHECKS: the terminal shows the value only for
 # the numeric checks, where the number is the finding.
 _ssh_audit_directives() {
-    local row stem directive default test expect pass_id fail_id sugg fix val ok shown alive=0
-    _ssh_client_alive_on && alive=1
+    local row stem directive default test expect pass_id fail_id sugg fix val ok shown
     for row in "${SSH_DIRECTIVE_CHECKS[@]}"; do
         IFS='|' read -r stem directive default test expect pass_id fail_id sugg fix <<< "$row"
         print_item "$(i18n "ssh.check_${stem}")"
         val=$(_ssh_get_config "$directive" "$default")
-        case "$(_ssh_keepalive_override "$stem" "$val" "$alive")" in
-            ssh.client_alive_disabled)
-                check_emit "ssh.client_alive_disabled" low failed \
-                    desc="$(i18n 'ssh.client_alive_disabled_desc')" \
-                    suggestion="$(i18n 'ssh.client_alive_disabled_suggestion')"
-                print_severity "low" "$(i18n 'ssh.client_alive_disabled')"
-                continue ;;
-            ssh.tcp_keepalive_sole_probe)
-                check_emit "ssh.tcp_keepalive_sole_probe" low passed \
-                    desc="TCPKeepAlive=${val}, ClientAliveInterval=0"
-                print_ok "$(i18n 'ssh.tcp_keepalive_sole_probe')"
-                continue ;;
-        esac
         ok=0; shown=""
         [[ "$test" == '<=' ]] && shown=" ($val)"
         _ssh_directive_test "$test" "$expect" "$val" && ok=1
@@ -772,7 +776,7 @@ _ssh_dropin_included() {
 # block sets. The audit reads the value an ordinary user gets (_ssh_get_config),
 # so these are the connections whose value it did not see.
 _ssh_match_overrides() {
-    local judged="PasswordAuthentication KbdInteractiveAuthentication AuthenticationMethods PermitRootLogin PubkeyAuthentication PermitEmptyPasswords MaxAuthTries AllowUsers AllowGroups DenyUsers DenyGroups"
+    local judged="PasswordAuthentication KbdInteractiveAuthentication AuthenticationMethods PermitRootLogin PubkeyAuthentication PermitEmptyPasswords MaxAuthTries ClientAliveCountMax TCPKeepAlive AllowUsers AllowGroups DenyUsers DenyGroups"
     local row directive
     for row in "${SSH_DIRECTIVE_CHECKS[@]}"; do
         IFS='|' read -r _ directive _ <<< "$row"
@@ -794,6 +798,16 @@ _ssh_match_overrides() {
                 if (inmatch && (kw in want)) print want[kw] "\t" crit
             }' "$f"
     done < <(_ssh_config_files) | awk '!seen[$0]++'
+}
+
+# SSH takes no password from anyone: none for an ordinary user, and no Match block
+# sets a directive that could let one in. sshd that cannot answer counts as taking
+# one. fail2ban and logging both ask this; keep it the only copy.
+_ssh_key_only() {
+    _ssh_password_auth_disabled || return 1
+    local overrides
+    overrides=$(_ssh_match_overrides)
+    ! grep -qE $'^(PasswordAuthentication|KbdInteractiveAuthentication|AuthenticationMethods)\t' <<< "$overrides"
 }
 
 # One finding for every Match override of a judged directive. Not scored: the

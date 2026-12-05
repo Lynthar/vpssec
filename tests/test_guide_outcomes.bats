@@ -58,8 +58,8 @@ _plan_of() {
 # ---- what guide offers --------------------------------------------------------
 
 @test "offer: a passed check carrying a fix id is not offered, a failed one is" {
-    state_add_check "$(create_check_json timezone.using_utc timezone low passed \
-        'Current timezone: Etc/UTC' '' '' timezone.set_timezone)"
+    state_add_check "$(create_check_json ssh.x11_forwarding_disabled ssh low passed \
+        'X11 forwarding disabled' '' '' ssh.disable_x11_forwarding)"
     state_add_check "$(create_check_json timezone.ntp_disabled timezone low failed \
         'NTP disabled' '' '' timezone.enable_ntp)"
     run get_available_fixes
@@ -68,13 +68,13 @@ _plan_of() {
 }
 
 @test "offer: a host whose only fix-carrying checks passed ends as complete, exit 0" {
-    # Through guide_mode: it used to list the timezone and locale changes on
-    # every host, and the "nothing to fix" branch was unreachable.
+    # Through guide_mode: a fix on a passed check must not make the "nothing
+    # to fix" branch unreachable.
     is_debian_based() { return 0; }
     _run_audit_pass() {
         state_init
-        state_add_check "$(create_check_json timezone.locale_ok timezone low passed \
-            'Locale set' '' '' timezone.set_locale)"
+        state_add_check "$(create_check_json ssh.x11_forwarding_disabled ssh low passed \
+            'X11 forwarding disabled' '' '' ssh.disable_x11_forwarding)"
     }
     report_generate_all() { :; }
     VPSSEC_QUIET_SCAN=0
@@ -84,18 +84,13 @@ _plan_of() {
     _vpssec_refute grep -q 'Select fixes' <<<"$output"
 }
 
-@test "offer: the timezone audit hangs no fix on a timezone or locale that is set" {
+@test "offer: the timezone audit hangs no fix on a set timezone, only the command to change it" {
     source "$(_vpssec_repo_root)/modules/timezone.sh"
     _timezone_current() { echo "Etc/UTC|timedatectl"; }
-    _timezone_locale_set() { return 0; }
-    _timezone_current_locale() { echo "en_US.UTF-8"; }
     _timezone_check_current
-    _timezone_check_locale
     [ "$(jq -r '[.[] | select(.fix_id != "")] | length' "$STATE_CHECKS_FILE")" = "0" ]
-    jq -r '.[] | select(.id == "timezone.using_utc") | .suggestion' "$STATE_CHECKS_FILE" \
+    jq -r '.[] | select(.id == "timezone.configured") | .suggestion' "$STATE_CHECKS_FILE" \
         | grep -q 'timedatectl set-timezone'
-    jq -r '.[] | select(.id == "timezone.locale_ok") | .suggestion' "$STATE_CHECKS_FILE" \
-        | grep -q 'localectl set-locale'
 }
 
 # ---- choosing from the text menu ------------------------------------------------

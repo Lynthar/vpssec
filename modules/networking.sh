@@ -31,13 +31,13 @@ declare -ga NET_DANGEROUS_PUBLIC_PORTS=(
     27019   # MongoDB config server
 )
 
-# Ports where wildcard binding is expected on a VPS: no finding even when
-# public. SSH on 0.0.0.0 is covered by the ssh module instead.
+# Ports where wildcard binding is expected on a VPS: listed nowhere even when public. SSH on
+# 0.0.0.0 is covered by the ssh module instead. Not 53: a resolver open to the internet is
+# the raw material of DNS amplification, so it is listed like any other service.
 declare -ga NET_PUBLIC_PORTS_OK=(
     22      # SSH (default port)
     80      # HTTP
     443     # HTTPS
-    53      # DNS (when host runs a resolver)
 )
 
 # --- Helpers ---
@@ -162,6 +162,22 @@ _net_specific_addr_is_public() {
     return 1
 }
 
+# Is a specific bind on a private network: RFC 1918, CGNAT 100.64/10 or an IPv6 ULA (fc00::/7)?
+# Loopback, link-local and anything unparseable are not.
+_net_specific_addr_is_private() {
+    local family="$1" ip="$2"
+    case "$family" in
+        v4)
+            [[ "$ip" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.[0-9]{1,3}\.[0-9]{1,3}$ ]] || return 1
+            local o1="${BASH_REMATCH[1]}" o2="${BASH_REMATCH[2]}"
+            (( o1 == 10 || (o1 == 172 && o2 >= 16 && o2 <= 31) || (o1 == 192 && o2 == 168) \
+               || (o1 == 100 && o2 >= 64 && o2 <= 127) ))
+            ;;
+        v6) [[ "${ip,,}" =~ ^f[cd][0-9a-f]{2}: ]] ;;
+        *) return 1 ;;
+    esac
+}
+
 # On a cloud that NATs a public address 1:1 to the instance's private one (tier1), that private
 # address: the source the default route leaves from (192.0.2.1 is TEST-NET, routed by default).
 # Nothing elsewhere, or when no route answers.
@@ -195,6 +211,23 @@ _net_public_listeners() {
         [[ -n "${seen[$key]:-}" ]] && continue
         seen[$key]=1
         printf '%s\t%s\t%s\t%s\t%s\n' "$proto" "$port" "$addr" "$proc" "$pid"
+    done
+}
+
+# Listeners on a private address that _net_public_listeners leaves out, rows of the same shape:
+# reachable from that network, and from the internet too where a cloud NATs a public address
+# to one the audit cannot tell (another NIC, or a cloud it does not know as NATed).
+_net_private_listeners() {
+    local -A seen=()
+    local proto family ip port proc pid key nat
+    nat=$(_net_nat_public_addr)
+    while IFS=$'\t' read -r proto family ip port proc pid; do
+        [[ -n "$port" && "$ip" != "$nat" ]] || continue
+        _net_specific_addr_is_private "$family" "$ip" || continue
+        key="$proto/$port/$ip/$proc"
+        [[ -n "${seen[$key]:-}" ]] && continue
+        seen[$key]=1
+        printf '%s\t%s\t%s\t%s\t%s\n' "$proto" "$port" "$ip" "$proc" "$pid"
     done
 }
 
@@ -291,23 +324,29 @@ _net_audit_listeners() {
     nat=$(_net_nat_public_addr)
     local dangerous=()  # known-bad ports on a public address
     local exposed=()    # any other non-whitelisted port/proc on one
+    local private=()    # the same on a private address, dangerous ports included
     local outbound=()   # UDP in the ephemeral range: listed, never scored
-    local addr label
-    while IFS=$'\t' read -r proto port addr proc pid; do
+    local scope addr label
+    while IFS=$'\t' read -r scope proto port addr proc pid; do
         # A port sshd listens on is SSH, wherever ssh.sh approved moving it.
         # Never by process name: any local user can set one, `sshd` included.
         [[ "$proto" == tcp* && "$ssh_ports" == *" $port "* ]] && continue
         _net_dhcp_client_port "$proto" "$port" && continue
 
         label=$(_net_listener_label "$proto" "$port" "$addr" "$proc")
-        if _net_port_in "$port" "${NET_DANGEROUS_PUBLIC_PORTS[@]}"; then
+        if [[ "$scope" == public ]] && _net_port_in "$port" "${NET_DANGEROUS_PUBLIC_PORTS[@]}"; then
             dangerous+=("$label")
         elif _net_udp_in_ephemeral "$proto" "$port" "$ephemeral"; then
             outbound+=("$label")
-        elif ! _net_port_in "$port" "${NET_PUBLIC_PORTS_OK[@]}"; then
+        elif _net_port_in "$port" "${NET_PUBLIC_PORTS_OK[@]}"; then
+            continue
+        elif [[ "$scope" == public ]]; then
             exposed+=("$label")
+        else
+            private+=("$label")
         fi
-    done < <(_net_public_listeners <<< "$listeners")
+    done < <(_net_public_listeners <<< "$listeners" | awk '{ print "public\t" $0 }'
+             _net_private_listeners <<< "$listeners" | awk '{ print "private\t" $0 }')
 
     if (( ${#dangerous[@]} > 0 )); then
         local list; list=$(printf '%s ' "${dangerous[@]}")
@@ -318,13 +357,23 @@ _net_audit_listeners() {
         print_severity "high" "$(i18n 'networking.exposed_dangerous_ports' "count=${#dangerous[@]}")"
     fi
 
-    if (( ${#exposed[@]} > 0 )); then
-        local list; list=$(printf '%s ' "${exposed[@]}")
+    # An unscored inventory, not a fault; public and private addresses get a sentence each.
+    local count=$(( ${#exposed[@]} + ${#private[@]} ))
+    if (( count > 0 )); then
+        local list desc=""
+        if (( ${#exposed[@]} > 0 )); then
+            list=$(printf '%s ' "${exposed[@]}")
+            desc="$(i18n 'networking.public_listeners_present_desc' "list=${list% }")$(_net_nat_note "$list" "$nat")"
+        fi
+        if (( ${#private[@]} > 0 )); then
+            list=$(printf '%s ' "${private[@]}")
+            desc+="${desc:+ }$(i18n 'networking.private_listeners_desc' "list=${list% }")"
+        fi
         check_emit "networking.public_listeners_present" medium failed \
-            title="$(i18n 'networking.public_listeners_present' "count=${#exposed[@]}")" \
-            desc="$(i18n 'networking.public_listeners_present_desc' "list=${list% }")$(_net_nat_note "$list" "$nat")" \
+            title="$(i18n 'networking.public_listeners_present' "count=$count")" \
+            desc="$desc" \
             suggestion="$(i18n 'networking.public_listeners_present_suggestion')"
-        print_severity "medium" "$(i18n 'networking.public_listeners_present' "count=${#exposed[@]}")"
+        print_severity "medium" "$(i18n 'networking.public_listeners_present' "count=$count")"
     fi
 
     if (( ${#outbound[@]} > 0 )); then
@@ -336,7 +385,7 @@ _net_audit_listeners() {
         print_info "$(i18n 'networking.udp_ephemeral_sockets' "count=${#outbound[@]}")"
     fi
 
-    if (( ${#dangerous[@]} == 0 && ${#exposed[@]} == 0 )); then
+    if (( ${#dangerous[@]} == 0 && count == 0 )); then
         local title
         if (( loopback_only == 1 )); then
             title=$(i18n 'networking.listeners_loopback_only')

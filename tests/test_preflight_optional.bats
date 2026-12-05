@@ -43,7 +43,6 @@ _optional_check() {
 @test "optional: through the preflight audit, with prints silenced as in a scan" {
     _preflight_check_os() { :; }
     _preflight_check_network() { :; }
-    _preflight_check_ports() { :; }
     _vpssec_absent_command whiptail
     _vpssec_absent_command dialog
     _vpssec_stub lsof 0

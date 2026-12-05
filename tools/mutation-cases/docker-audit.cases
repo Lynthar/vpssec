@@ -219,3 +219,8 @@ run_case "where/icc-unfilled" 2 \
 run_case "icc/passed-falls-through" 7 \
     '        return' \
     '        :'
+
+# No container running, so none to vouch for no-new-privileges: the daemon's default must decide.
+run_case "nnp/none-running-vouches" 1 \
+    '    [[ -n "$(_docker ps -q 2>/dev/null)" ]] || return 1' \
+    '    :'

@@ -27,7 +27,7 @@ setup() {
         "kernel.dmesg_restrict:1:medium:Restrict dmesg access"
         "kernel.yama.ptrace_scope:>=1:medium:Restrict ptrace"
         "kernel.unprivileged_bpf_disabled:2|1:medium:Disable unprivileged BPF"
-        "net.ipv4.conf.all.rp_filter:1:medium:Reverse path filtering"
+        "net.ipv4.conf.all.rp_filter:1|2:medium:Reverse path filtering"
     )
     sysctl_store="$BATS_TEST_TMPDIR/sysctl"
     mkdir -p "$sysctl_store"
@@ -118,7 +118,7 @@ _audit() { _kernel_audit_boot_params >/dev/null; }
 
 @test "an explicit key beats a later glob, and a later glob beats an earlier one" {
     _conf "$lib_d/10-explicit.conf" "net.ipv4.conf.all.rp_filter = 1"
-    _conf "$lib_d/90-glob.conf" "net.ipv4.conf.*.rp_filter = 2"
+    _conf "$lib_d/90-glob.conf" "net.ipv4.conf.*.rp_filter = 0"
 
     _audit
     [ "$(_status kernel.boot_params_ok)" = "passed" ]
@@ -129,12 +129,12 @@ _audit() { _kernel_audit_boot_params >/dev/null; }
     _audit
     [ "$(_status kernel.boot_params_revert)" = "failed" ]
     _desc kernel.boot_params_revert | grep -qF \
-        "net.ipv4.conf.all.rp_filter is set to 2 at boot by $lib_d/90-glob.conf:1"
+        "net.ipv4.conf.all.rp_filter is set to 0 at boot by $lib_d/90-glob.conf:1"
 }
 
 @test "-key with no = keeps a glob off that key" {
     _conf "$lib_d/50-default.conf" \
-        "net.ipv4.conf.*.rp_filter = 2" "-net.ipv4.conf.all.rp_filter"
+        "net.ipv4.conf.*.rp_filter = 0" "-net.ipv4.conf.all.rp_filter"
 
     _audit
 
@@ -143,7 +143,7 @@ _audit() { _kernel_audit_boot_params >/dev/null; }
 }
 
 @test "a glob * stops at a key separator, as glob(3) does on /proc/sys" {
-    _conf "$lib_d/90-glob.conf" "net.ipv4.*.rp_filter = 2" "kernel/*_restrict = 0"
+    _conf "$lib_d/90-glob.conf" "net.ipv4.*.rp_filter = 0" "kernel/*_restrict = 0"
 
     _audit
 
@@ -155,7 +155,7 @@ _audit() { _kernel_audit_boot_params >/dev/null; }
 
 @test "systemd before 245 does not expand globs, so a glob sets nothing" {
     _systemd_version 239
-    _conf "$lib_d/90-glob.conf" "net.ipv4.conf.*.rp_filter = 2"
+    _conf "$lib_d/90-glob.conf" "net.ipv4.conf.*.rp_filter = 0"
 
     _audit
 
@@ -317,21 +317,30 @@ _audit() { _kernel_audit_boot_params >/dev/null; }
         /usr/lib/sysctl.d /lib/sysctl.d)" ]
 }
 
-@test "a forwarding host's loose rp_filter is neither judged nor reported at boot" {
-    # The scan skips rp_filter=2 there, so nothing may compare it with the
-    # table's 1 either: systemd's 50-default.conf sets 2 at boot.
-    _vpssec_stub_script systemctl <<'SH'
+@test "a loose rp_filter is judged at boot like a strict one, on a forwarding host too" {
+    # 2 passes as 1 does, so boot is asked about it: systemd's 50-default.conf
+    # sets 2, and a file after it setting 0 is what takes it back.
+    local routes
+    for routes in no yes; do
+        if [[ "$routes" == yes ]]; then
+            _vpssec_stub_script systemctl <<'SH'
 [[ "$1" == --version ]] && { echo "systemd 257 (test)"; exit 0; }
 [[ "$*" == *"is-active"*docker* ]] && exit 0
 exit 1
 SH
-    _runtime net.ipv4.conf.all.rp_filter 2
-    _conf "$lib_d/50-default.conf" "net.ipv4.conf.*.rp_filter = 2" "kernel.dmesg_restrict = 1"
+        fi
+        rm -f "$VPSSEC_STATE/checks.json" "$SYSCTL_D/60-vendor.conf"
+        _runtime net.ipv4.conf.all.rp_filter 2
+        _conf "$lib_d/50-default.conf" "net.ipv4.conf.*.rp_filter = 2" "kernel.dmesg_restrict = 1"
+        _audit
+        [ "$(_status kernel.boot_params_ok)" = "passed" ]
 
-    _audit
-
-    [ "$(_status kernel.boot_params_ok)" = "passed" ]
-    [ -z "$(_status kernel.boot_params_revert)" ]
+        _conf "$SYSCTL_D/60-vendor.conf" "net.ipv4.conf.all.rp_filter = 0"
+        rm -f "$VPSSEC_STATE/checks.json"
+        _audit
+        _desc kernel.boot_params_revert | grep -qF \
+            "net.ipv4.conf.all.rp_filter is set to 0 at boot by $SYSCTL_D/60-vendor.conf:1"
+    done
 }
 
 # ufw is $1 ("active" or "inactive") and its defaults name file $2, holding the

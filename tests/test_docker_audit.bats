@@ -488,6 +488,13 @@ SH
 _daemon_findings="docker.no_new_privileges_disabled
     docker.userns_not_enabled docker.default_bridge_icc_unused"
 
+@test "no-new-privileges: with no container running, the daemon's default alone decides" {
+    _docker_daemon_defaults /var/lib/docker
+    docker_audit >/dev/null
+    _emitted | grep -qx 'docker.no_new_privileges_disabled failed'
+    [ "$(_field docker.no_new_privileges_disabled desc)" = "Containers can gain new privileges by default" ]
+}
+
 @test "live-restore off is not a finding: on a Swarm node dockerd will not start with it" {
     _docker_daemon_defaults /var/lib/docker
     docker_audit >/dev/null

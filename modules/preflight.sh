@@ -22,10 +22,6 @@ preflight_audit() {
     # Check dependencies
     print_item "$(i18n 'preflight.checking_deps')"
     _preflight_check_deps
-
-    # Scan listening ports
-    print_item "$(i18n 'preflight.checking_ports')"
-    _preflight_check_ports
 }
 
 # Check if OS is supported
@@ -71,16 +67,10 @@ _preflight_check_network() {
     fi
 }
 
-# Check required and optional dependencies
+# Optional tools only: the entry point exits before any mode runs when a required
+# command is missing (check_required_deps). One check for what is missing, not a
+# print: prints are silenced during the scan. Any member of a group provides it.
 _preflight_check_deps() {
-    # The entry point exits before any mode runs when a required command is
-    # missing (check_required_deps), so here they are all present.
-    check_emit "preflight.deps_ok" low passed \
-        title="$(i18n 'common.required_deps')"
-    print_ok "$(i18n 'common.required_deps')"
-
-    # One check for what is missing, not a print: prints are silenced during
-    # the scan. Any member of a group provides it.
     local -a lacking=() lacking_cmds=()
     if ! check_command whiptail && ! check_command dialog; then
         # dialog: one package name on every family (whiptail is newt on RHEL).
@@ -112,21 +102,6 @@ _preflight_check_deps() {
             suggestion="$opt_hint"
         print_warn "$(i18n 'preflight.optional_missing')"
     fi
-}
-
-# Check listening ports
-_preflight_check_ports() {
-    local ports=$(get_listening_ports)
-    local port_count=$(echo "$ports" | wc -w)
-
-    # Context only. Dangerous-port exposure is audited authoritatively by
-    # networking.exposed_dangerous_ports, which is wildcard-aware.
-    check_emit "preflight.ports_ok" low passed \
-        title="$(i18n 'preflight.listening_ports' "count=$port_count")"
-    print_ok "$(i18n 'preflight.listening_ports' "count=$port_count")"
-
-    # Log all ports for reference
-    log_info "Listening ports: $ports"
 }
 
 # --- Preflight Fix (N/A - preflight is audit only) ---

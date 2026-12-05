@@ -356,32 +356,6 @@ _cloud_imds_user_data_text() {
     printf '%s' "$text"
 }
 
-# True if any host-firewall rule MENTIONS an IMDS IP — a weak signal, since
-# telling a blocking rule from a logging one needs full ruleset parsing.
-# The finding must be worded as "mentions", never "restricted".
-_cloud_imds_firewall_restricted() {
-    # Each dump is captured whole: under pipefail, a grep -q stopping at the
-    # first match sends SIGPIPE to a large dump still writing, and reads false.
-    local rules=""
-    if check_command iptables-save; then rules+=$(iptables-save 2>/dev/null || true)$'\n'; fi
-    if check_command ip6tables-save; then rules+=$(ip6tables-save 2>/dev/null || true)$'\n'; fi
-    if check_command nft; then rules+=$(nft list ruleset 2>/dev/null || true); fi
-    grep -qE '169\.254\.169\.254|100\.100\.100\.200' <<<"$rules"
-}
-
-# Lightweight container check (cloud.sh shouldn't depend on kernel.sh
-# being loaded). Skips host-firewall checks in containers since the
-# container can't see the host's nftables.
-_cloud_imds_in_container() {
-    [[ -f /.dockerenv ]] && return 0
-    [[ -f /run/.containerenv ]] && return 0
-    if [[ -r /proc/1/cgroup ]]; then
-        grep -qE '/(docker|kubepods|libpod|containerd|lxc)/' /proc/1/cgroup 2>/dev/null \
-            && return 0
-    fi
-    return 1
-}
-
 # Main IMDS audit orchestrator. Silent no-op on unknown tier.
 _cloud_audit_imds() {
     local tier; tier=$(vpssec_cloud_tier)
@@ -447,20 +421,6 @@ _cloud_audit_imds() {
         else
             check_emit "cloud.user_data_clean" info passed
             print_ok "$(i18n 'cloud.user_data_clean')"
-        fi
-    fi
-
-    # 4. Defense-in-depth: host firewall rule referencing IMDS IPs?
-    # Skip in containers (no view of host nftables).
-    if ! _cloud_imds_in_container; then
-        if _cloud_imds_firewall_restricted; then
-            check_emit "cloud.imds_restricted" info passed
-            print_ok "$(i18n 'cloud.imds_restricted')"
-        else
-            check_emit "cloud.imds_unrestricted" low failed \
-                desc="$(i18n 'cloud.imds_unrestricted_desc')" \
-                suggestion="$(i18n 'cloud.fix_imds_firewall')"
-            print_severity "low" "$(i18n 'cloud.imds_unrestricted')"
         fi
     fi
 }

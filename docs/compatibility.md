@@ -56,9 +56,12 @@ same reasons will likewise exit 1 instead of 0.
   consumers must ignore unknown fields. With `--json-only`, stdout is
   exactly this JSON document; everything else goes to stderr. Each entry in
   `checks[]` carries `scored`: whether it counts toward this run's score
-  (it can depend on `--strict` and on what is installed).
+  (it can depend on `--strict` and on what is installed). A failed check
+  that is a sign the host may already be compromised also carries
+  `intrusion_indicator: true`; those never count toward the score.
 - **`reports/summary.sarif`** is SARIF 2.1.0, kept valid against the
-  official schema.
+  official schema. Intrusion indicators come first among its results, and
+  they and their rules carry the tag `intrusion-indicator`.
 - **`reports/summary.md`** is for humans and is NOT a stable interface.
 
 ## Score

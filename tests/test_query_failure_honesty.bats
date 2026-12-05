@@ -11,22 +11,6 @@ setup() {
     state_init
 }
 
-# ---- cloudflared -------------------------------------------------------
-
-@test "cloudflared: a tunnel list that cannot be read is failed and unscored, not a pass" {
-    source "$(_vpssec_repo_root)/modules/cloudflared.sh"
-    _vpssec_stub cloudflared 1
-
-    # `run`: production calls audits in a condition, where a failed query does
-    # not abort; bats' own errexit would.
-    run _cloudflared_audit_tunnels
-
-    run jq -r '.[] | select(.id == "cloudflared.tunnel_list_unavailable") | .status' \
-        "$VPSSEC_STATE/checks.json"
-    [ "$output" = "failed" ]
-    [ "${CHECK_SCORE_CATEGORY[cloudflared.tunnel_list_unavailable]}" = "info" ]
-}
-
 # ---- update ------------------------------------------------------------
 
 @test "update: query failure emits update.check_failed, not no_updates" {
@@ -232,36 +216,12 @@ _logging_emitted() {
     jq -r '[.[] | "\(.id) \(.status)"] | join(",")' "$VPSSEC_STATE/checks.json"
 }
 
-@test "logging: no journal at all is unreadable, not 0 failures and 1 sudo event" {
+@test "logging: no journal at all is unreadable, not 0 failures" {
     source "$(_vpssec_repo_root)/modules/logging.sh"
     _journal_absent
 
     _logging_audit_ssh_logs
-    _logging_audit_sudo_logs
     [ "$(_logging_emitted)" = "logging.journal_unreadable failed" ]
-}
-
-@test "logging: no sudo entries is no events, not one" {
-    source "$(_vpssec_repo_root)/modules/logging.sh"
-    _vpssec_stub journalctl 0 "-- No entries --"
-
-    _logging_audit_sudo_logs
-    [ "$(_logging_emitted)" = "logging.sudo_no_events passed" ]
-}
-
-@test "logging: one sudo command is one event, not its three journal lines" {
-    source "$(_vpssec_repo_root)/modules/logging.sh"
-    _vpssec_stub_script journalctl <<'SH'
-printf '%s\n' \
-  "Oct 09 10:00:01 host sudo[812]:     root : PWD=/root ; USER=nobody ; COMMAND=/usr/bin/true" \
-  "Oct 09 10:00:01 host sudo[812]: pam_unix(sudo:session): session opened for user nobody(uid=65534) by root(uid=0)" \
-  "Oct 09 10:00:01 host sudo[812]: pam_unix(sudo:session): session closed for user nobody"
-SH
-
-    _logging_audit_sudo_logs
-    [ "$(_logging_emitted)" = "logging.sudo_logging_ok passed" ]
-    run jq -r '.[0].title' "$VPSSEC_STATE/checks.json"
-    [ "$output" = "$(i18n 'logging.sudo_logs_active' 'count=1')" ]
 }
 
 # ---- users -------------------------------------------------------------
@@ -271,8 +231,6 @@ _users_with() {
     source "$(_vpssec_repo_root)/modules/users.sh"
     VPSSEC_CLOUD_PROVIDER=unknown
     USERS_SHADOW_FILE="$BATS_TEST_TMPDIR/shadow"
-    USERS_LOGIN_DEFS="$BATS_TEST_TMPDIR/login.defs"; : > "$USERS_LOGIN_DEFS"
-    USERS_PWQUALITY_CONF="$BATS_TEST_TMPDIR/pwquality.conf"
     SUDOERS_FILE="$BATS_TEST_TMPDIR/sudoers"; : > "$SUDOERS_FILE"
     export FAKE_PASSWD="$BATS_TEST_TMPDIR/passwd" GETENT_FAILS="$1"
     printf '%s\n' 'root:x:0:0::/root:/bin/bash' 'eve::1001:1001::/home/eve:/bin/bash' > "$FAKE_PASSWD"

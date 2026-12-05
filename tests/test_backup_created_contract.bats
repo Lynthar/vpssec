@@ -389,8 +389,6 @@ _CREATES_FILES=(
     ssh.harden_algorithms
     ssh.set_login_grace_time
     ssh.set_max_auth_tries
-    timezone.set_locale                 # /etc/default/locale when absent
-    timezone.set_timezone               # /etc/timezone (localtime is a symlink)
     update.enable_unattended            # 20auto-upgrades + the 52- drop-in
     webapp.nginx_hsts                   # snippets/
     webapp.nginx_security_headers       # conf.d/
@@ -415,7 +413,6 @@ _CREATES_NOTHING=(
     logging.enable_auditd               # systemctl only
     logging.install_auditd              # apt only
     timezone.enable_ntp                 # timedatectl, or apt + systemctl
-    timezone.set_rtc_utc                # timedatectl rewrites /etc/adjtime, backed up first
     ufw.allow_ssh                       # ufw's own rule files, through ufw
     ufw.enable                          # ufw's own rule files, through ufw
     ufw.install                         # apt only
@@ -444,7 +441,6 @@ _RECORDS_UNDO=(
     logging.setup_audit_rules
     logging.setup_logrotate
     timezone.enable_ntp
-    timezone.set_timezone
     ufw.allow_ssh
     ufw.enable
     ufw.install

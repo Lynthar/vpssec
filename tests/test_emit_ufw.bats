@@ -49,7 +49,6 @@ _audit() { if "$@"; then :; fi; }
     _audit ufw_audit
     [ "$(_vpssec_emitted ufw.)" = "$(printf '%s\n' \
         'ufw.default_deny passed low' \
-        'ufw.enabled passed low' \
         'ufw.firewall_active passed low' \
         'ufw.ipv6_managed passed low' \
         'ufw.no_ssh_rule failed low' \
@@ -61,7 +60,6 @@ _audit() { if "$@"; then :; fi; }
     _audit ufw_audit
     [ "$(_vpssec_emitted ufw.)" = "$(printf '%s\n' \
         'ufw.default_deny passed low' \
-        'ufw.enabled passed low' \
         'ufw.firewall_active passed low' \
         'ufw.ipv6_managed passed low' \
         'ufw.permissive_rules failed high' \

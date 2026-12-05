@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
-# Regression tests for _f2b_has_custom_config. The distro ships
-# jail.d/defaults-debian.conf, so accepting any *.conf there as evidence of
-# tuning makes every fresh install pass while running stock defaults.
+# Regression tests for _f2b_has_custom_config, which decides whether install
+# also writes the sshd jail. The distro ships jail.d/defaults-debian.conf, so
+# accepting any *.conf there as tuning would skip that on every fresh install.
 
 load helpers.bash
 

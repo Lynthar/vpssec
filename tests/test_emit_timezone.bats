@@ -28,13 +28,23 @@ _audit() {
     _audit _timezone_check_current
 
     [ "$(_vpssec_emitted timezone.)" = "timezone.configured passed low" ]
+    [ -z "$(jq -r '.[0].desc' "$STATE_CHECKS_FILE")" ]
 }
 
-@test "timezone emit: no timedatectl, timezone file, localtime link or TZ is not_configured" {
+@test "timezone emit: UTC is the same configured check, its desc saying UTC" {
+    _vpssec_stub timedatectl 0 'Etc/UTC'
+
+    _audit _timezone_check_current
+
+    [ "$(_vpssec_emitted timezone.)" = "timezone.configured passed low" ]
+    [ "$(jq -r '.[0].desc' "$STATE_CHECKS_FILE")" = "$(i18n timezone.utc_note)" ]
+}
+
+@test "timezone emit: no timedatectl, timezone file, localtime link or TZ records nothing" {
     _vpssec_absent_command timedatectl
     _vpssec_stub timedatectl 0 'Asia/Singapore'
 
     _audit _timezone_check_current
 
-    [ "$(_vpssec_emitted timezone.)" = "timezone.not_configured failed low" ]
+    [ -z "$(_vpssec_emitted timezone.)" ]
 }

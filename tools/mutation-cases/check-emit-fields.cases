@@ -5,5 +5,5 @@
 # time, so the static key scan has to read the first line, not only continuations.
 
 run_case "fields/first-line-typo" 1 \
-    '        check_emit "scheduling.cron_fetches_internet" low failed \' \
-    '        check_emit "scheduling.cron_fetches_internet" low failed dsec="typo" \'
+    '        check_emit "scheduling.at_jobs_present" low failed \' \
+    '        check_emit "scheduling.at_jobs_present" low failed dsec="typo" \'

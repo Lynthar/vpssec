@@ -370,8 +370,8 @@ _completed_fixes() {
 }
 
 @test "FIX_VERIFY: the declared docker predicates exist once the module is loaded" {
-    [ "$(get_fix_verify docker.enable_no_new_privileges)" = "_docker_check_no_new_privileges" ]
-    declare -f _docker_check_no_new_privileges >/dev/null
+    [ "$(get_fix_verify docker.enable_no_new_privileges)" = "_docker_nnp_in_effect" ]
+    declare -f _docker_nnp_in_effect >/dev/null
 }
 
 # ---- the writer itself ----------------------------------------------

@@ -224,9 +224,9 @@ _f2b_maxretry_ok() {
 }
 
 # Every check that offers configure_ssh_jail passes: the SSH jail is up and bans,
-# with maxretry at most 5, from configuration someone wrote (default_config).
+# with maxretry at most 5.
 _f2b_ssh_jail_configured() {
-    _f2b_ssh_jail_working && _f2b_maxretry_ok && _f2b_has_custom_config
+    _f2b_ssh_jail_working && _f2b_maxretry_ok
 }
 
 # Currently-active jails, whitespace-separated. Empty means the service is up
@@ -277,7 +277,7 @@ _f2b_get_total_banned() {
 
 # Operator tuning beyond the package default: jail.local with a real line, OR
 # a jail.d file other than the shipped defaults-debian.conf. The glob MUST
-# cover *.local too, or the audit cannot see this tool's own drop-in.
+# cover *.local too: fail2ban reads both, and install must not override either.
 _f2b_has_custom_config() {
     if [[ -f "$F2B_JAIL_LOCAL" ]]; then
         # Skip files that are entirely whitespace/comments.
@@ -346,16 +346,13 @@ _f2b_get_bantime() {
 
 # --- Fail2ban Audit ---
 
-# SSH takes no password from anyone: none for an ordinary user, and no Match block
-# sets a directive that could let one in. sshd that cannot answer counts as no.
+# SSH takes no password from anyone, as the ssh module answers it; when that
+# module cannot load, SSH counts as taking one.
 _f2b_ssh_key_only() {
     if [[ "${VPSSEC_MODULE_LOADED[ssh]:-0}" != 1 ]]; then
         module_load ssh || return 1
     fi
-    _ssh_password_auth_disabled || return 1
-    local overrides
-    overrides=$(_ssh_match_overrides)
-    ! grep -qE $'^(PasswordAuthentication|KbdInteractiveAuthentication|AuthenticationMethods)\t' <<< "$overrides"
+    _ssh_key_only
 }
 
 fail2ban_audit() {
@@ -393,10 +390,6 @@ fail2ban_audit() {
     # Check SSH jail
     print_item "$(i18n 'fail2ban.check_ssh_jail')"
     _f2b_audit_ssh_jail
-
-    # Check configuration
-    print_item "$(i18n 'fail2ban.check_config')"
-    _f2b_audit_config
 }
 
 _f2b_audit_service() {
@@ -491,24 +484,6 @@ _f2b_audit_ssh_jail() {
             suggestion="$(i18n 'fail2ban.fix_enable_ssh_jail')" \
             fix="fail2ban.enable_ssh_jail"
         print_severity "low" "$(i18n 'fail2ban.ssh_jail_disabled')"
-    fi
-}
-
-_f2b_audit_config() {
-    if ! _f2b_service_active; then
-        return
-    fi
-
-    if _f2b_has_custom_config; then
-        check_emit "fail2ban.custom_config" low passed \
-            desc="$(i18n 'fail2ban.custom_config_desc')"
-        print_ok "$(i18n 'fail2ban.custom_config')"
-    else
-        check_emit "fail2ban.default_config" low failed \
-            desc="$(i18n 'fail2ban.default_config_desc')" \
-            suggestion="$(i18n 'fail2ban.default_config_suggestion')" \
-            fix="fail2ban.configure_ssh_jail"
-        print_severity "low" "$(i18n 'fail2ban.default_config')"
     fi
 }
 

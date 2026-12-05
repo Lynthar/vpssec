@@ -56,3 +56,35 @@ run_case "fields/empty-label-printed" 1 \
 run_case "fields/empty-fix-id-blank" 1 \
     '                + "- **\($fixid)**: \(if ($c.fix_id // "") == "" then "N/A" else $c.fix_id end)\(tmpl_note($c))\n"' \
     '                + "- **\($fixid)**: \($c.fix_id // "N/A")\(tmpl_note($c))\n"'
+
+# ---- intrusion indicators, first in every report ----
+
+run_case "intrusion/markdown-dropped" 1 \
+    '    _md_intrusion "$checks"' \
+    '    :'
+run_case "intrusion/terminal-dropped" 1 \
+    '    _print_intrusion "$checks" "$header_width"' \
+    '    :'
+# Every malware failure taken for a sign of compromise, the scan's own states too.
+run_case "intrusion/tool-state-listed" 1 \
+    "_REPORT_JQ_INTRUSION='def intrusion(\$intr): .status == \"failed\" and ((.id as \$i | \$intr | index(\$i)) != null);'" \
+    "_REPORT_JQ_INTRUSION='def intrusion(\$intr): .status == \"failed\" and .module == \"malware\";'"
+# A clean verdict left out: the limits it states go unread, in either report.
+run_case "intrusion/markdown-clean-dropped" 1 \
+    '        [ .[] | select(intrusion($intr) or .id == "malware.clean") ] as $rows' \
+    '        [ .[] | select(intrusion($intr)) ] as $rows'
+run_case "intrusion/terminal-clean-dropped" 1 \
+    '        .[] | select(intrusion($intr) or .id == "malware.clean") | [bucket, .title, .desc // ""] | @tsv'"')" \
+    '        .[] | select(intrusion($intr)) | [bucket, .title, .desc // ""] | @tsv'"')"
+run_case "intrusion/sarif-emission-order" 1 \
+    '              ($checks | map(select(intrusion($intr))) + map(select(.status == "failed" and (intrusion($intr) | not))))[]' \
+    '              $checks[] | select(.status == "failed")'
+run_case "intrusion/sarif-result-untagged" 1 \
+    '                    + (if intrusion($intr) then { "tags": ["intrusion-indicator"] } else {} end))' \
+    '                    )'
+run_case "intrusion/sarif-rule-untagged" 1 \
+    '                            + (if ($intr | index($c.id)) != null' \
+    '                            + (if false'
+run_case "intrusion/json-unmarked" 1 \
+    '            | if intrusion($intr) then . + {intrusion_indicator: true} else . end' \
+    '            | .'

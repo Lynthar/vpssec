@@ -20,3 +20,25 @@ run_case "partial/checks-skipped" 1 \
 run_case "partial/unsaid" 1 \
     '            if [[ "$active_fw" == partial ]]; then' \
     '            if false; then'
+
+# The clouds: severity no longer lowered, lowered everywhere, a listed cloud dropped from
+# the list, or the cloud's firewall left unnamed.
+run_case "cloud/never-low" 1 \
+    '                severity=low' \
+    '                :'
+
+run_case "cloud/everywhere-low" 1 \
+    '            if [[ -n "$provider" ]]; then' \
+    '            if true; then'
+
+run_case "cloud/list-shortened" 1 \
+    '    gcp       # docs.cloud.google.com/firewall/docs/firewalls (implied deny ingress)' \
+    '    :'
+
+run_case "cloud/unnamed" 1 \
+    '                note=$(i18n '"'"'ufw.cloud_fw_default_deny'"'"' "fw=$(i18n "cloud.firewall_name_${provider}")")' \
+    '                :'
+
+run_case "cloud/any-provider" 1 \
+    '        [[ "$provider" == "$c" ]] && echo "$provider"' \
+    '        echo "$provider"; break'

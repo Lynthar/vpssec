@@ -40,10 +40,39 @@ _journal_is() {
     [ "$(_logging_get_failed_logins)" = "18 9" ]
 }
 
-@test "logging: past the threshold the finding names attempts and sources" {
+# sshd -T answering from the sshd_config lines given, with ssh.sh loaded as the
+# engine's earlier ssh pass leaves it.
+_sshd_says() {
+    # shellcheck source=/dev/null
+    source "$(_vpssec_repo_root)/modules/ssh.sh"
+    declare -gA VPSSEC_MODULE_LOADED=([ssh]=1)
+    SSH_CONFIG="$BATS_TEST_TMPDIR/sshd_config"
+    SSH_DROPIN_DIR="$BATS_TEST_TMPDIR/sshd_config.d"
+    printf '%s\n' "$@" > "$SSH_CONFIG"
+    _vpssec_stub_sshd_merging
+}
+
+# "<id> <status> | <title> | <desc>" of each check recorded.
+_records() {
+    jq -r '.[] | "\(.id) \(.status) | \(.title) | \(.desc)"' "$VPSSEC_STATE/checks.json"
+}
+
+@test "logging: past the threshold where sshd takes passwords, the finding is the count and that fact" {
+    _sshd_says 'PasswordAuthentication yes'
     _journal_is keyonly password bots
     _logging_audit_ssh_logs
-    run jq -r '.[] | "\(.id) \(.status) \(.title)"' "$VPSSEC_STATE/checks.json"
-    [ "$status" -eq 0 ]
-    [ "$output" = "logging.ssh_some_failures failed $(i18n 'logging.ssh_logs_moderate' 'count=37' 'sources=19')" ]
+    [ "$(_records)" = "logging.ssh_some_failures failed | 37 SSH login failures from 19 source(s) in last 24h | sshd accepts passwords here, so each of these could be a password guess" ]
+}
+
+@test "logging: where sshd takes no password, the same count passes as context" {
+    _sshd_says 'PasswordAuthentication no' 'KbdInteractiveAuthentication no'
+    _journal_is keyonly password bots
+    _logging_audit_ssh_logs
+    [ "$(_records)" = "logging.ssh_logs_ok passed | 37 SSH login failures from 19 source(s) in last 24h | sshd accepts no password here, so these attempts have no password to guess" ]
+}
+
+@test "logging: under the threshold the count passes with no verdict on it" {
+    _journal_is keyonly
+    _logging_audit_ssh_logs
+    [ "$(_records)" = "logging.ssh_logs_ok passed | 6 SSH login failures from 6 source(s) in last 24h | " ]
 }

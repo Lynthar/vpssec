@@ -6,10 +6,10 @@ run_case "emit-ssh/root-password-graded-medium" 1 \
     '        local sev="high"' \
     '        local sev="medium"'
 
-# Root login with every password path off left at high.
-run_case "emit-ssh/root-keyonly-graded-high" 1 \
-    '            sev="medium"' \
-    '            sev="high"'
+# Root login with every password path off left at medium.
+run_case "emit-ssh/root-keyonly-graded-medium" 1 \
+    '            sev="low"' \
+    '            sev="medium"'
 
 # Only keyboard-interactive decides the severity, so PasswordAuthentication yes reads as key-only.
 run_case "emit-ssh/root-severity-ignores-password-auth" 1 \

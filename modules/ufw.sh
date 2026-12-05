@@ -338,10 +338,34 @@ _ufw_to_every_port() {
     [[ "$a" == *:*:* && "$a" =~ ^[0-9A-Fa-f:.]+$ ]]
 }
 
+# Clouds whose network firewall drops what a new instance's rules do not allow, by each vendor's
+# docs (2026-12); not the cloud tier, which is about IMDS credentials. tencent and huawei stay
+# out: an API-made CVM gets an allow-all group, and Huawei creates Sys-FullAccess for an ECS.
+declare -ga UFW_DEFAULT_DENY_CLOUDS=(
+    aws       # docs.aws.amazon.com/vpc/latest/userguide/security-group-rules.html
+    azure     # learn.microsoft.com/azure/virtual-network/ip-services/public-ip-addresses (Standard)
+    gcp       # docs.cloud.google.com/firewall/docs/firewalls (implied deny ingress)
+    alibaba   # help.aliyun.com/zh/ecs/user-guide/default-security-groups
+    oracle    # docs.oracle.com/en-us/iaas/Content/Network/Concepts/securitylists.htm
+)
+
+# The cloud this host runs on when it is one of UFW_DEFAULT_DENY_CLOUDS, else nothing.
+_ufw_default_deny_cloud() {
+    local provider c
+    provider=$(vpssec_cloud_provider)
+    for c in "${UFW_DEFAULT_DENY_CLOUDS[@]}"; do
+        [[ "$provider" == "$c" ]] && echo "$provider"
+    done
+    return 0
+}
+
 # --- UFW Audit ---
 
 ufw_audit() {
     local module="ufw"
+    # A host with no firewall of its own: low behind a cloud firewall that denies by default
+    # (named, as defence in depth), medium where the audit cannot tell what filters before it.
+    local severity=medium note="" provider
 
     # First, detect what firewall is active
     print_item "$(i18n 'ufw.check_firewall_status')"
@@ -377,6 +401,12 @@ ufw_audit() {
             return
             ;;
         none|partial)
+            provider=$(_ufw_default_deny_cloud)
+            note=$(i18n 'ufw.cloud_fw_unknown')
+            if [[ -n "$provider" ]]; then
+                severity=low
+                note=$(i18n 'ufw.cloud_fw_default_deny' "fw=$(i18n "cloud.firewall_name_${provider}")")
+            fi
             # Rules that drop only some packets are no firewall: said, and the findings
             # of a host without one follow.
             if [[ "$active_fw" == partial ]]; then
@@ -390,16 +420,16 @@ ufw_audit() {
             # Debian/Ubuntu, else ufw.no_firewall, with no UFW fix to offer.
             if ! _ufw_installed; then
                 if [[ "${VPSSEC_DISTRO_FAMILY:-debian}" == "debian" ]]; then
-                    check_emit "ufw.not_installed" medium failed \
-                        desc="$(i18n 'ufw.not_installed_desc')" \
+                    check_emit "ufw.not_installed" "$severity" failed \
+                        desc="$(i18n 'ufw.not_installed_desc') $note" \
                         suggestion="$(i18n 'ufw.fix_install')" \
                         fix="ufw.install"
-                    print_severity "medium" "$(i18n 'ufw.not_installed')"
+                    print_severity "$severity" "$(i18n 'ufw.not_installed')"
                 else
-                    check_emit "ufw.no_firewall" medium failed \
-                        desc="$(i18n 'ufw.no_firewall_desc')" \
+                    check_emit "ufw.no_firewall" "$severity" failed \
+                        desc="$(i18n 'ufw.no_firewall_desc') $note" \
                         suggestion="$(i18n 'ufw.fix_enable_firewall')"
-                    print_severity "medium" "$(i18n 'ufw.no_firewall')"
+                    print_severity "$severity" "$(i18n 'ufw.no_firewall')"
                 fi
                 return
             fi
@@ -419,7 +449,7 @@ ufw_audit() {
 
     # Check if UFW is enabled
     print_item "$(i18n 'ufw.check_enabled')"
-    _ufw_audit_enabled
+    _ufw_audit_enabled "$severity" "$note"
 
     # Check default policy
     print_item "$(i18n 'ufw.check_default_policy')"
@@ -443,17 +473,16 @@ ufw_audit() {
 }
 
 
+# An enabled UFW is ufw.firewall_active's pass, never a second one. $1 and $2: the severity and
+# the cloud sentence ufw_audit chose for a host with no firewall of its own.
 _ufw_audit_enabled() {
-    if _ufw_enabled; then
-        check_emit "ufw.enabled" low passed
-        print_ok "$(i18n 'ufw.enabled')"
-    else
-        check_emit "ufw.disabled" medium failed \
-            desc="$(i18n 'ufw.disabled_desc')" \
-            suggestion="$(i18n 'ufw.fix_enable')" \
-            fix="ufw.enable"
-        print_severity "medium" "$(i18n 'ufw.disabled')"
-    fi
+    local severity="$1" note="$2"
+    _ufw_enabled && return 0
+    check_emit "ufw.disabled" "$severity" failed \
+        desc="$(i18n 'ufw.disabled_desc') $note" \
+        suggestion="$(i18n 'ufw.fix_enable')" \
+        fix="ufw.enable"
+    print_severity "$severity" "$(i18n 'ufw.disabled')"
 }
 
 _ufw_audit_default_policy() {

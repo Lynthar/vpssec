@@ -9,9 +9,9 @@ run_case "privileged/field-misread" 1 \
     '        if _docker inspect "$container" 2>/dev/null | jq -e '"'"'.[0].HostConfig.Privileged == true'"'"' &>/dev/null; then' \
     '        if _docker inspect "$container" 2>/dev/null | jq -e '"'"'.[0].Privileged == true'"'"' &>/dev/null; then'
 
-run_case "privileged/severity-high" 1 \
-    '        check_emit "docker.privileged_containers" medium failed \' \
-    '        check_emit "docker.privileged_containers" high failed \'
+run_case "privileged/severity-medium" 1 \
+    '        check_emit "docker.privileged_containers" high failed \' \
+    '        check_emit "docker.privileged_containers" medium failed \'
 
 run_case "no-privileged/severity-info" 1 \
     '        check_emit "docker.no_privileged" low passed' \
@@ -42,3 +42,21 @@ run_case "memory/severity-info" 1 \
 run_case "memory-limits-set/severity-info" 1 \
     '        check_emit "docker.memory_limits_set" low passed' \
     '        check_emit "docker.memory_limits_set" info passed'
+
+# no-new-privileges per container: the containers no longer vouch for it, a bare option or the
+# last one read wrong, or the unset ones left unnamed.
+run_case "nnp/containers-ignored" 1 \
+    '    [[ -n "$(_docker ps -q 2>/dev/null)" ]] || return 1' \
+    '    return 1'
+
+run_case "nnp/bare-option-false" 1 \
+    '            | if . == "no-new-privileges" then "true" else sub("^no-new-privileges[=:]"; "") end]' \
+    '            | if . == "no-new-privileges" then "false" else sub("^no-new-privileges[=:]"; "") end]'
+
+run_case "nnp/first-wins" 1 \
+    '            | last // "" | IN("1", "t", "T", "TRUE", "true", "True")'"'"' &>/dev/null && continue' \
+    '            | first // "" | IN("1", "t", "T", "TRUE", "true", "True")'"'"' &>/dev/null && continue'
+
+run_case "nnp/unset-unnamed" 1 \
+    '        [[ -n "$unset" ]] && desc=$(i18n '"'"'docker.no_new_privileges_unset_desc'"'"' "list=${unset//$'"'"'\n'"'"'/, }")' \
+    '        :'

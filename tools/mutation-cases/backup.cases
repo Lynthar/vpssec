@@ -83,16 +83,6 @@ run_case "content/restic-inline-password" 1 \
     'export RESTIC_PASSWORD_FILE="/root/.restic-password"' \
     'export RESTIC_PASSWORD="your-passphrase"'
 
-# ---- what the report claims ------------------------------------------------
-
-# The check is hardcoded `passed` and only asks which of five directories exist —
-# never the backup tool's config or excludes — and the desc says so. Dropping the
-# disclaimer restores a green line the operator can disprove, and nothing else
-# gates this family (i18n parity only checks keys exist, bats only which branch ran).
-run_case "report/paths-claim-unqualified" 1 \
-    "        desc=\"\$(i18n 'backup.paths_list' \"paths=\$paths_list\")\"" \
-    "        desc=\"\$(i18n 'backup.critical_paths' \"paths=\$paths_list\")\""
-
 # ---- the dispatcher --------------------------------------------------------
 
 run_case "dispatch/unknown-fix-succeeds" 1 \

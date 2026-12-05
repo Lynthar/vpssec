@@ -22,7 +22,6 @@ declare -gA FIX_SAFE=(
 
     # Logging - logging configuration
     ["logging.enable_persistent_journal"]="true"
-    ["logging.setup_logrotate"]="true"
     ["logging.enable_auditd"]="true"
     ["logging.setup_audit_rules"]="true"
 
@@ -52,13 +51,9 @@ declare -gA FIX_SAFE=(
     # alerts.setup_config is CONFIRM: it asks for a webhook and an email on a
     # tty. No alerts.generate_templates: no check emits it as a fix_id.
 
-    # set_timezone stays CONFIRM: it prompts for a zone, so auto-applying
-    # would stall a select-all run.
     ["timezone.enable_ntp"]="true"
     # No timezone.sync_time: no check emits it. The actionable case is
     # covered by timezone.enable_ntp.
-    ["timezone.set_rtc_utc"]="true"
-    ["timezone.set_locale"]="true"
 
     # Webapp - safe header configurations
     ["webapp.nginx_server_tokens"]="true"
@@ -103,13 +98,13 @@ declare -gA FIX_CONFIRM=(
     ["filesystem.fix_umask"]="Sets UMASK 027 in /etc/login.defs: in sessions that apply it through pam_umask (SSH, su, cron), files root creates from then on are 640 and directories 750, so www-data and other users cannot read what root deploys; a rollback restores login.defs, not the modes of files created meanwhile"
     # Adds a daemon the host did not have
     ["logging.install_auditd"]="Installs auditd and audispd-plugins, starts the auditd daemon and loads vpssec's audit rules; auditd keeps its own rotated logs under /var/log/audit"
+    # Adds a daily job that deletes old logs, for a finding that does not score
+    ["logging.setup_logrotate"]="Installs logrotate, whose daily run then compresses the logs under /var/log and deletes the oldest, as each package's entry in /etc/logrotate.d says"
 
     # Requires service restart
     ["docker.enable_no_new_privileges"]="Restarts the Docker daemon, which stops every running container unless live-restore is on; applies only to containers created afterwards"
 
-    # Interactive: prompts for a timezone. Offered only where none is set.
-    ["timezone.set_timezone"]="Prompts for a new system timezone; log timestamps and cron schedules shift with it"
-    # Interactive for the same reason: asks for a webhook URL and an email.
+    # Interactive: asks for a webhook URL and an email.
     ["alerts.setup_config"]="Asks for a webhook URL and an email address, then writes the alert config and monitor scripts"
 
     # Modifies web server config
@@ -154,7 +149,7 @@ declare -gA FIX_ALERT_ONLY=(
     ["docker.seccomp_unconfined"]="Reverting seccomp=unconfined requires understanding why it was set"
     ["docker.userns_not_enabled"]="Enabling userns-remap changes storage paths and breaks some tooling"
     ["docker.host_network_used"]="Each container with --network=host needs case-by-case review; removing it may break the container's intended function"
-    ["docker.secrets_in_env"]="Credentials must be rotated externally; vpssec cannot mutate running container environments safely"
+    ["docker.secrets_in_env"]="Moving credentials into secret files changes how the container is deployed; vpssec cannot mutate running container environments safely"
     ["docker.unlimited_memory"]="Memory limits must be set at container start time; vpssec will not restart running containers"
     ["docker.default_bridge_icc_enabled"]="Changing daemon ICC setting restarts dockerd and disconnects containers"
 
@@ -175,14 +170,13 @@ declare -gA FIX_ALERT_ONLY=(
     ["update.apt_locked"]="Wait for the other package operation to finish; never delete the lock files"
 
     # Logging - info only
-    ["logging.ssh_many_failures"]="Consider fail2ban or firewall rules"
-    ["logging.ssh_some_failures"]="Monitor for brute force attempts"
+    ["logging.ssh_many_failures"]="Turn off SSH password login, or ban repeat sources with fail2ban"
+    ["logging.ssh_some_failures"]="Turn off SSH password login, or ban repeat sources with fail2ban"
     ["logging.logrotate_missing"]="Add logrotate configuration manually"
 
     # Cloudflared
-    ["cloudflared.service_inactive"]="Start service manually"
+    ["cloudflared.service_inactive"]="Start the service only if this host should serve a tunnel"
     ["cloudflared.config_issues"]="Review configuration manually"
-    ["cloudflared.no_tunnels"]="Create tunnel: cloudflared tunnel create"
 
     # Cloud - all require manual review
     ["cloud.agents_found"]="Review if monitoring agents are needed"
@@ -196,7 +190,6 @@ declare -gA FIX_ALERT_ONLY=(
     ["users.empty_password"]="CRITICAL: Set passwords or lock accounts"
     ["users.system_with_shell"]="Review if shell access is needed"
     ["users.recent_users"]="Verify recently created users"
-    ["users.ssh_keys_perms"]="Fix SSH key file permissions"
     ["users.suspicious_names"]="Review suspicious usernames"
     ["users.unusual_home"]="Review unusual home directories"
 
@@ -238,9 +231,6 @@ declare -gA FIX_ALERT_ONLY=(
     ["filesystem.dangerous_caps"]="Review file capabilities; remove if not needed"
     ["ufw.permissive_rules"]="Review and tighten overly-permissive firewall rules manually"
     ["users.nopasswd_sudo"]="Review NOPASSWD sudoers entries manually (do not auto-modify sudoers)"
-    ["users.history_insecure"]="Shell history hardening is an operator preference"
-    ["users.password_policy_weak"]="Tune password policy in /etc/login.defs manually"
-    ["users.pwquality_weak"]="Install/configure libpam-pwquality manually"
 )
 
 # Fixes that run confirm_critical themselves, at a more precise point than the
@@ -271,9 +261,9 @@ declare -gA FIX_TEMPLATE_ONLY=(
 # runs after the fix succeeds, so the fix reports what the next audit will
 # see, not merely that its file write worked. Undeclared fixes are untouched.
 declare -gA FIX_VERIFY=(
-    # Both ask the running daemon when it can answer (no-new-privileges from
-    # Engine 24), so a setting written but not loaded fails the fix.
-    ["docker.enable_no_new_privileges"]="_docker_check_no_new_privileges"
+    # Asks the running daemon when it can answer (Engine 24 on), so a setting
+    # written but not loaded fails the fix unless each container sets it itself.
+    ["docker.enable_no_new_privileges"]="_docker_nnp_in_effect"
 
     # Every fix outside FIX_TEMPLATE_ONLY is here. The predicate is the pass
     # condition of the audit function that offers the fix, never a copy of it.
@@ -297,8 +287,6 @@ declare -gA FIX_VERIFY=(
     ["ufw.allow_ssh"]="_ufw_ssh_allowed"
     # Enabled, not synced: sync takes minutes, a re-check runs at once.
     ["timezone.enable_ntp"]="_timezone_ntp_enabled"
-    ["timezone.set_rtc_utc"]="_timezone_rtc_utc"
-    ["timezone.set_locale"]="_timezone_locale_set"
     ["webapp.nginx_server_tokens"]="_webapp_nginx_server_tokens_ok"
     # Reach: the drop-in sits in http{}, which a server with add_header of its
     # own never inherits, so those sites stay reported, with no fix offered.
@@ -321,7 +309,6 @@ declare -gA FIX_VERIFY=(
     ["ssh.disable_root_login"]="_ssh_root_login_disabled"
     ["fail2ban.enable_ssh_jail"]="_f2b_ssh_jail_working"
     ["fail2ban.configure_ssh_jail"]="_f2b_ssh_jail_configured"
-    ["timezone.set_timezone"]="_timezone_configured"
     ["ufw.enable"]="_ufw_enabled"
     ["ufw.set_default_deny"]="_ufw_default_deny"
 )
@@ -347,11 +334,12 @@ declare -gA CHECK_SCORE_CATEGORY=(
     ["ssh.root_login_disabled"]="required"
     ["ssh.pubkey_enabled"]="required"
     ["ssh.pubkey_disabled"]="required"
-    ["ssh.admin_user_exists"]="required"
-    ["ssh.no_admin_user"]="required"
+    # Context for disable_root_login, not posture: shown, never scored.
+    ["ssh.admin_user_exists"]="info"
+    ["ssh.no_admin_user"]="info"
     ["ssh.empty_password_allowed"]="required"
     ["ssh.empty_password_denied"]="required"
-    ["ssh.admin_no_key"]="recommended"
+    ["ssh.admin_no_key"]="info"                 # under key-only SSH, a keyless admin cannot log in
     ["ssh.authkeys_permissions"]="recommended"
     ["ssh.max_auth_tries_ok"]="info"
     ["ssh.max_auth_tries_high"]="info"
@@ -364,25 +352,17 @@ declare -gA CHECK_SCORE_CATEGORY=(
     ["ssh.weak_algorithms"]="optional"
     ["ssh.algorithms_ok"]="optional"
     # SSH-7408 additional hardening (Lynis cross-check) - info only
-    ["ssh.allow_tcp_forwarding_disabled"]="info"
-    ["ssh.allow_tcp_forwarding_enabled"]="info"
     ["ssh.client_alive_ok"]="info"
     ["ssh.client_alive_high"]="info"
     ["ssh.client_alive_disabled"]="info"
-    ["ssh.log_level_ok"]="info"
-    ["ssh.log_level_low"]="info"
     ["ssh.max_sessions_ok"]="info"
     ["ssh.max_sessions_high"]="info"
-    ["ssh.tcp_keepalive_disabled"]="info"
-    ["ssh.tcp_keepalive_enabled"]="info"
-    ["ssh.tcp_keepalive_sole_probe"]="info"
-    ["ssh.agent_forwarding_disabled"]="info"
-    ["ssh.agent_forwarding_enabled"]="info"
     # SSH-7408 defaults-flipping options (Lynis source cross-check)
     ["ssh.ignore_rhosts_ok"]="info"
     ["ssh.ignore_rhosts_disabled"]="info"
-    ["ssh.strict_modes_ok"]="info"
-    ["ssh.strict_modes_disabled"]="info"
+    # Off, any key path another user can write becomes a way in: scored.
+    ["ssh.strict_modes_ok"]="recommended"
+    ["ssh.strict_modes_disabled"]="recommended"
     ["ssh.permit_user_env_disabled"]="info"
     ["ssh.permit_user_env_enabled"]="info"
     ["ssh.permit_tunnel_disabled"]="info"
@@ -392,7 +372,6 @@ declare -gA CHECK_SCORE_CATEGORY=(
 
     # === UFW Module - required (core firewall) ===
     ["ufw.not_installed"]="required"
-    ["ufw.enabled"]="required"
     ["ufw.disabled"]="required"
     ["ufw.firewall_active"]="required"
     ["ufw.no_firewall"]="required"
@@ -415,8 +394,6 @@ declare -gA CHECK_SCORE_CATEGORY=(
     ["fail2ban.ssh_jail_disabled"]="recommended"
     ["fail2ban.ssh_jail_not_banning"]="recommended"
     ["fail2ban.maxretry_high"]="optional"
-    ["fail2ban.custom_config"]="optional"
-    ["fail2ban.default_config"]="optional"
     # Lynis TOOL-5104 cross-check. Penalised when failing, unscored when
     # passing, on purpose: the fix restores the score without adding to it.
     ["fail2ban.jails_active"]="info"
@@ -425,14 +402,14 @@ declare -gA CHECK_SCORE_CATEGORY=(
     # fail2ban.* check scores (state.sh scored()), whatever its category here.
     ["fail2ban.ssh_key_only"]="info"
 
-    # === Update Module - required ===
-    ["update.apt_available"]="required"
-    ["update.apt_locked"]="required"
-    # Unscored on purpose: it reports that the lock state could NOT be
-    # measured, and scoring a non-observation is how a host earns a free pass.
+    # === Update Module ===
+    # The lock is a moment's state, held for minutes by a nightly unattended-upgrade
+    # and no obstacle to the query it guards: none of its three states scores.
+    ["update.apt_available"]="info"
+    ["update.apt_locked"]="info"
     ["update.lock_state_unknown"]="info"
     # Query failure is a non-observation: it must move no score in either
-    # direction (same reasoning as lock_state_unknown above).
+    # direction, or a host nobody looked at earns a free pass.
     ["update.check_failed"]="info"
     ["update.index_stale"]="info"
     ["update.no_security_source"]="info"   # a fact about the sources beside the count, not scored
@@ -455,29 +432,30 @@ declare -gA CHECK_SCORE_CATEGORY=(
     ["docker.no_exposed_ports"]="conditional"
     ["docker.privileged_containers"]="conditional"
     ["docker.no_privileged"]="conditional"
-    ["docker.all_root_containers"]="conditional"
-    ["docker.some_root_containers"]="conditional"
-    ["docker.no_root_containers"]="conditional"
     ["docker.containers_with_caps"]="conditional"
     ["docker.no_extra_caps"]="conditional"
-    ["docker.no_new_privileges_disabled"]="conditional"
-    ["docker.daemon_secure"]="conditional"
     ["docker.sock_perms_loose"]="conditional"
     ["docker.sock_perms_ok"]="conditional"
     ["docker.seccomp_unconfined"]="conditional"
     ["docker.no_seccomp_unconfined"]="conditional"
     ["docker.userns_enabled"]="info"
     ["docker.userns_not_enabled"]="info"
-    # CIS Docker network / secrets / resources additions
-    ["docker.host_network_used"]="conditional"
-    ["docker.no_host_network"]="conditional"
-    ["docker.default_bridge_icc_enabled"]="conditional"
-    ["docker.default_bridge_icc_disabled"]="conditional"
-    ["docker.default_bridge_icc_unused"]="info"     # no container on docker0 to reach
-    ["docker.secrets_in_env"]="conditional"
-    ["docker.no_env_secrets"]="conditional"
-    ["docker.unlimited_memory"]="conditional"
-    ["docker.memory_limits_set"]="conditional"
+    # Context, not a fault: what stock images and compose deployments do on almost
+    # every host (root images, env credentials, host-network proxies, the defaults).
+    ["docker.all_root_containers"]="info"
+    ["docker.some_root_containers"]="info"
+    ["docker.no_root_containers"]="info"
+    ["docker.no_new_privileges_disabled"]="info"
+    ["docker.daemon_secure"]="info"
+    ["docker.host_network_used"]="info"
+    ["docker.no_host_network"]="info"
+    ["docker.default_bridge_icc_enabled"]="info"
+    ["docker.default_bridge_icc_disabled"]="info"
+    ["docker.default_bridge_icc_unused"]="info"
+    ["docker.secrets_in_env"]="info"
+    ["docker.no_env_secrets"]="info"
+    ["docker.unlimited_memory"]="info"
+    ["docker.memory_limits_set"]="info"
 
     # === Nginx Module - conditional (only if Nginx installed) ===
     ["nginx.not_installed"]="info"
@@ -485,14 +463,12 @@ declare -gA CHECK_SCORE_CATEGORY=(
     ["nginx.listen_not_loaded"]="info"   # says what the audit read is not what runs
     ["nginx.catchall_exists"]="conditional"
     ["nginx.no_catchall"]="conditional"
-    # DoS hardening (CIS NGINX 5.2.1 + nginx mitigation guide)
-    ["nginx.client_header_timeout_high"]="recommended"
-    ["nginx.client_body_timeout_high"]="recommended"
-    ["nginx.keepalive_timeout_high"]="optional"
-    ["nginx.send_timeout_high"]="optional"
-    ["nginx.no_rate_limiting"]="optional"
-    ["nginx.reset_timedout_connection_off"]="optional"
-    ["nginx.dos_hardening_ok"]="optional"
+    # CIS NGINX 5.2.1 only, and gRPC or streamed uploads need them long: --strict alone
+    ["nginx.client_header_timeout_high"]="optional"
+    ["nginx.client_body_timeout_high"]="optional"
+    # Tuning left at nginx's defaults on almost every host: listed, not scored
+    ["nginx.dos_hardening_defaults"]="info"
+    ["nginx.dos_hardening_ok"]="info"
 
     # === Baseline Module - recommended (MAC: SELinux/AppArmor) ===
     ["baseline.apparmor_enabled"]="recommended"
@@ -520,9 +496,10 @@ declare -gA CHECK_SCORE_CATEGORY=(
     # === Logging Module ===
     ["logging.journald_persistent"]="recommended"
     ["logging.journald_volatile"]="recommended"
-    ["logging.logrotate_ok"]="recommended"
-    ["logging.logrotate_missing"]="recommended"
-    ["logging.logrotate_not_configured"]="recommended"
+    # Disk hygiene, not posture: journald caps its own logs.
+    ["logging.logrotate_ok"]="info"
+    ["logging.logrotate_missing"]="info"
+    ["logging.logrotate_not_configured"]="info"
     ["logging.auditd_configured"]="info"
     ["logging.auditd_no_rules"]="info"
     ["logging.auditd_inactive"]="info"
@@ -532,21 +509,17 @@ declare -gA CHECK_SCORE_CATEGORY=(
     ["logging.journal_unreadable"]="info"
     ["logging.ssh_many_failures"]="info"
     ["logging.ssh_some_failures"]="info"
-    # Both states pass, so the check measures nothing: never scored.
-    ["logging.sudo_logging_ok"]="info"
-    ["logging.sudo_no_events"]="info"
 
     # === Cloudflared Module - conditional (only if installed) ===
     ["cloudflared.not_installed"]="info"
-    ["cloudflared.service_active"]="conditional"
-    ["cloudflared.service_inactive"]="conditional"
-    ["cloudflared.tunnel_running"]="conditional"
+    # Whether a tunnel runs, or has a local config, is availability, not posture.
+    ["cloudflared.service_active"]="info"
+    ["cloudflared.service_inactive"]="info"
+    ["cloudflared.tunnel_running"]="info"
     ["cloudflared.config_ok"]="conditional"
     ["cloudflared.config_issues"]="conditional"
     ["cloudflared.config_remote"]="info"         # ingress in the dashboard: not measured here
-    ["cloudflared.no_config"]="conditional"
-    ["cloudflared.tunnels_configured"]="conditional"
-    ["cloudflared.no_tunnels"]="conditional"
+    ["cloudflared.no_config"]="info"
 
     # === Backup Module - optional ===
     ["backup.no_tools"]="info"
@@ -554,14 +527,15 @@ declare -gA CHECK_SCORE_CATEGORY=(
     ["backup.no_schedule"]="info"
     ["backup.scheduled"]="info"
     ["backup.schedule_failing"]="info"
-    ["backup.critical_paths"]="info"
 
     # === Networking Module - required (Lynis NETW-* cross-check) ===
     ["networking.exposed_dangerous_ports"]="required"
-    ["networking.public_listeners_present"]="recommended"
-    ["networking.listeners_ok"]="recommended"
-    ["networking.promiscuous_interface"]="required"
-    ["networking.no_promisc"]="recommended"
+    # An inventory of ports to confirm (a proxy's or game server's is why the host exists),
+    # and a flag a VPS needs for no sniffing of its own traffic: shown, not scored.
+    ["networking.public_listeners_present"]="info"
+    ["networking.listeners_ok"]="info"
+    ["networking.promiscuous_interface"]="info"
+    ["networking.no_promisc"]="info"
     ["networking.listeners_unknown"]="info"      # not measured: no score either way
     ["networking.udp_ephemeral_sockets"]="info"  # likely outbound, so never scored
     ["networking.promisc_unknown"]="info"        # not measured: no score either way
@@ -569,15 +543,12 @@ declare -gA CHECK_SCORE_CATEGORY=(
     # === Scheduling Module - recommended (Lynis SCHD-* cross-check) ===
     ["scheduling.at_jobs_present"]="info"
     ["scheduling.no_at_jobs"]="info"
-    ["scheduling.cron_fetches_internet"]="info"
-    ["scheduling.cron_clean"]="info"
 
     # === Alerts Module - optional ===
     ["alerts.configured"]="info"
     ["alerts.not_configured"]="info"
     ["alerts.no_config"]="info"
     ["alerts.config_invalid"]="info"
-    ["alerts.capabilities_ok"]="info"
 
     # === Kernel Module - required/recommended ===
     ["kernel.aslr_full"]="required"
@@ -622,8 +593,9 @@ declare -gA CHECK_SCORE_CATEGORY=(
     ["filesystem.sgid_ok"]="optional"
     ["filesystem.world_writable"]="recommended"
     ["filesystem.no_world_writable"]="recommended"
-    ["filesystem.no_owner"]="recommended"
-    ["filesystem.owner_ok"]="recommended"
+    # Mostly root-unpacked tarballs and stopped containers' data: shown, not scored.
+    ["filesystem.no_owner"]="info"
+    ["filesystem.owner_ok"]="info"
     ["filesystem.no_owner_container_data"]="info"   # a container user's files, unknown to the host
     ["filesystem.sensitive_perms_wrong"]="required"
     ["filesystem.sensitive_perms_wrong_minor"]="required"
@@ -650,8 +622,6 @@ declare -gA CHECK_SCORE_CATEGORY=(
     ["cloud.imds_alibaba_hardened"]="info"
     ["cloud.user_data_leaked_secrets"]="required"
     ["cloud.user_data_clean"]="info"
-    ["cloud.imds_unrestricted"]="info"
-    ["cloud.imds_restricted"]="info"
     ["cloud.user_data_not_scanned"]="info"   # not measured: no score either way
 
     # === Users Module ===
@@ -665,52 +635,40 @@ declare -gA CHECK_SCORE_CATEGORY=(
     ["users.system_with_shell"]="recommended"
     ["users.sudo_users"]="info"
     ["users.recent_users"]="info"
-    ["users.ssh_keys_perms"]="recommended"
     ["users.ssh_keys_unread"]="info"
     ["users.ssh_keys_info"]="info"
     # Heuristic name match: shown for review, but these names are frequently
     # legitimate and a likely false positive must not lower the score.
     ["users.suspicious_names"]="info"
-    ["users.unusual_home"]="recommended"
-    # Operator preferences, not baseline items: pam_pwquality is not a Debian
-    # default and HISTCONTROL is audit convenience, so a default-configured
-    # host must not be penalised.
-    ["users.pwquality_weak"]="info"
-    ["users.history_insecure"]="info"
+    ["users.unusual_home"]="info"               # a heuristic: /opt/app or /srv/git homes are normal
     # Lynis AUTH-* cross-check additions
     ["users.duplicate_uids"]="required"
     ["users.weak_hash_method"]="required"
-    ["users.hash_rounds_low"]="info"
-    ["users.faillog_disabled"]="info"
     ["users.sudoers_syntax_invalid"]="required"
 
     # === Timezone Module ===
     ["timezone.configured"]="info"
-    ["timezone.not_configured"]="info"
-    ["timezone.using_utc"]="info"
     ["timezone.ntp_synced"]="recommended"
     ["timezone.ntp_not_synced"]="recommended"
     ["timezone.ntp_disabled"]="recommended"
     ["timezone.ntp_state_unknown"]="info"       # not measured: no score either way
-    ["timezone.rtc_local"]="info"
-    ["timezone.locale_ok"]="info"
-    ["timezone.locale_not_set"]="info"
 
-    # === Malware Module - all required (security critical) ===
-    ["malware.hidden_processes"]="required"
-    ["malware.hidden_ports"]="required"
-    ["malware.ld_preload"]="required"
-    ["malware.ld_so_preload"]="required"
-    ["malware.suspicious_lkm"]="required"
-    ["malware.crypto_miner"]="required"
-    ["malware.mining_pool_connection"]="required"
+    # === Malware Module - info: signs of compromise, not configuration ===
+    # The intrusion indicators among them (INTRUSION_CHECKS) lead every report instead.
+    ["malware.hidden_processes"]="info"
+    ["malware.hidden_ports"]="info"
+    ["malware.ld_preload"]="info"
+    ["malware.ld_so_preload"]="info"
+    ["malware.suspicious_lkm"]="info"
+    ["malware.crypto_miner"]="info"
+    ["malware.mining_pool_connection"]="info"
     ["malware.cpu_anomaly"]="info"
-    ["malware.webshell"]="required"
+    ["malware.webshell"]="info"
     ["malware.webshell_phar"]="info"           # often a tool archive: shown, not scored
-    ["malware.deleted_binary"]="required"
-    ["malware.memfd_execution"]="required"
+    ["malware.deleted_binary"]="info"
+    ["malware.memfd_execution"]="info"
     ["malware.suspicious_path"]="info"
-    ["malware.reverse_shell"]="required"
+    ["malware.reverse_shell"]="info"
     ["malware.c2_connection"]="info"
     ["malware.unusual_outbound"]="info"
     ["malware.clean"]="info"
@@ -721,8 +679,10 @@ declare -gA CHECK_SCORE_CATEGORY=(
     ["malware.systemd_env_unreadable"]="info"   # likewise
 
     # === Webapp Module - conditional (only if webserver installed) ===
-    ["webapp.nginx_server_tokens"]="conditional"
-    ["webapp.nginx_server_tokens_ok"]="conditional"
+    # Settings stock installs leave as they are (version banners, TRACE, mod_status, PHP's
+    # session, open_basedir and disable_functions) are shown here, not scored.
+    ["webapp.nginx_server_tokens"]="info"
+    ["webapp.nginx_server_tokens_ok"]="info"
     ["webapp.nginx_security_headers"]="conditional"
     ["webapp.nginx_security_headers_ok"]="conditional"
     ["webapp.nginx_security_headers_not_checked"]="info"   # not measured: no score either way
@@ -733,15 +693,15 @@ declare -gA CHECK_SCORE_CATEGORY=(
     ["webapp.nginx_directory_listing"]="conditional"
     ["webapp.nginx_weak_ssl"]="required"
     ["webapp.nginx_weak_ciphers"]="required"
-    ["webapp.apache_server_signature"]="conditional"
-    ["webapp.apache_server_tokens"]="conditional"
-    ["webapp.apache_trace_enabled"]="conditional"
+    ["webapp.apache_server_signature"]="info"
+    ["webapp.apache_server_tokens"]="info"
+    ["webapp.apache_trace_enabled"]="info"
     ["webapp.apache_directory_index"]="conditional"
-    ["webapp.apache_dangerous_modules"]="conditional"
+    ["webapp.apache_dangerous_modules"]="info"
     ["webapp.php_security_issues"]="conditional"
-    ["webapp.php_dangerous_functions"]="conditional"
-    ["webapp.php_session_security"]="conditional"
-    ["webapp.php_open_basedir"]="conditional"
+    ["webapp.php_dangerous_functions"]="info"
+    ["webapp.php_session_security"]="info"
+    ["webapp.php_open_basedir"]="info"
     ["webapp.php_config_unreadable"]="info"   # not measured: no score either way
     ["webapp.ssl_cert_expiry"]="required"
     ["webapp.sensitive_files"]="required"
@@ -760,7 +720,6 @@ declare -gA CHECK_SCORE_CATEGORY=(
     ["filesystem.pam_umask_disabled"]="info"
     ["filesystem.caps_unavailable"]="info"
     ["kernel.container_detected"]="info"
-    ["cloudflared.tunnel_list_unavailable"]="info"
     # Tool prerequisites and vpssec's own diagnostics: preflight audits vpssec,
     # not the host, and malformed_check is a vpssec bug. Never scored.
     ["_internal.malformed_check"]="info"
@@ -777,16 +736,12 @@ declare -gA CHECK_SCORE_CATEGORY=(
     ["preflight.os_unsupported"]="info"
     ["preflight.network_ok"]="info"
     ["preflight.network_fail"]="info"
-    ["preflight.deps_ok"]="info"
     ["preflight.optional_missing"]="info"
-    ["preflight.ports_ok"]="info"
     # Operator preference / non-posture
     ["ssh.no_access_control"]="info"
     ["ssh.access_control_configured"]="info"
     ["ssh.default_port"]="info"
     ["ssh.custom_port"]="info"
-    ["users.password_policy_weak"]="info"
-    ["users.password_policy_ok"]="info"
     ["ufw.ipv6_no_traffic"]="info"
     ["ufw.ipv6_dropped"]="info"               # connectivity, not exposure: IPv6 is dropped
     # Dedup — counted by the authoritative sibling check
@@ -803,6 +758,24 @@ declare -gA CHECK_SCORE_CATEGORY=(
     ["update.no_reboot"]="recommended"
     ["update.reboot_state_unknown"]="info"    # not measured: no score either way
 )
+
+# Intrusion indicators: the malware findings saying this host may already be
+# compromised. Reports list them ahead of everything; the scan's own states
+# (*_packaged, *_unreadable, procps_missing, scan_incomplete) are not among them.
+declare -ga INTRUSION_CHECKS=(
+    malware.hidden_processes malware.hidden_ports malware.ld_preload
+    malware.ld_so_preload malware.suspicious_lkm malware.crypto_miner
+    malware.mining_pool_connection malware.cpu_anomaly malware.webshell
+    malware.webshell_phar malware.deleted_binary malware.memfd_execution
+    malware.suspicious_path malware.reverse_shell malware.c2_connection
+    malware.unusual_outbound
+)
+
+# INTRUSION_CHECKS as a JSON array for the reporting layer: once per document,
+# like fix_template_only_ids_json below, never once per check.
+intrusion_ids_json() {
+    printf '%s\n' "${INTRUSION_CHECKS[@]}" | jq -Rs 'split("\n") | map(select(. != ""))'
+}
 
 # --- Fix Safety Helper Functions ---
 

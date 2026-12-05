@@ -16,9 +16,9 @@
 >
 > **本指南更新说明**：vpssec 后续陆续加入了若干新检查（CIS / Lynis
 > 交叉对照衍生），包括 users 的 `duplicate_uids` / `weak_hash_method` /
-> `faillog_disabled` / `sudoers_syntax_invalid`，ssh 的 SSH-7408 全集
-> （`AllowTcpForwarding` / `IgnoreRhosts` / `StrictModes` /
-> `PermitTunnel` / `GatewayPorts` 等共 11 项），filesystem 新增的
+> `sudoers_syntax_invalid`，ssh 的 SSH-7408 选项
+> （`ClientAliveInterval` / `IgnoreRhosts` / `StrictModes` /
+> `PermitTunnel` / `GatewayPorts` 等共 7 项），filesystem 新增的
 > sensitive 文件清单（`/etc/shadow-`、`/boot/grub/grub.cfg` 等），
 > kernel 的 8 条新 sysctl，docker 的
 > `host_network_used` / `secrets_in_env` / `unlimited_memory` 等。
@@ -289,9 +289,9 @@ ss -tln | grep ':2222 '
 
 **严重性分级**:
 - `PermitRootLogin yes` **且** `PasswordAuthentication yes`：高危
-- `PermitRootLogin yes` **但** `PasswordAuthentication no`（仅密钥）：中危
-  （操作上等同于一个有 sudo 权限的密钥用户，但仍建议改成
-  `prohibit-password` 或 `no` 以减少误配置风险）
+- `PermitRootLogin yes` **但** `PasswordAuthentication no`（仅密钥）：低危
+  （登录结果与 `prohibit-password` 相同，但仍建议改成
+  `prohibit-password` 或 `no`：以后哪个文件重新打开了密码登录，root 也不会跟着能用密码登录）
 
 **自动修复**: `ssh.disable_root_login`（高风险）。先确认存在一个改完之后还能用现有方式
 登录、并能经 sudo 提权的管理员；再起临时救援 sshd，等你手打 `yes` 确认后才写配置。重新加载
@@ -460,13 +460,13 @@ sysctl kernel.randomize_va_space
 | `net.ipv4.tcp_syncookies` | 1 | 防止 SYN 洪水攻击 |
 | `net.ipv4.conf.all.accept_redirects` | 0 | 拒绝 ICMP 重定向 |
 | `net.ipv4.conf.all.send_redirects` | 0 | 不发送 ICMP 重定向 |
-| `net.ipv4.conf.all.rp_filter` | 1 | 反向路径过滤；上面那类转发主机上 2（宽松）也算通过，修复写 2 而不是 1 |
+| `net.ipv4.conf.all.rp_filter` | 1 或 2 | 反向路径过滤；只有 0（关闭）算弱。修复把 0 改成 1，上面那类转发主机上改成 2（宽松）；已经是 2 的不动 |
 
 `all` / `default` 达标不等于每块网卡都达标。`send_redirects`、`secure_redirects`、`proxy_arp`，
 以及不转发的网卡上的 `accept_redirects`，内核取 `all` 与网卡自己那份的「或」；`rp_filter` 取两者中
 较大的。`default` 只管之后新建的网卡；Debian 13、Ubuntu 22.04 / 26.04 的 systemd 还自带
-`net.ipv4.conf.*.rp_filter = 2`，把每块网卡都设成宽松模式。网卡自己的值才是生效的那份时，审计
-按网卡点名报出（例如 `net.ipv4.conf.eth0.rp_filter=2`）；修复改网卡的运行值，持久化写成通配行
+`net.ipv4.conf.*.rp_filter = 2`，把每块网卡都设成宽松模式（算通过）。网卡自己的值才是生效的那份时，审计
+按网卡点名报出（例如 `net.ipv4.conf.eth0.send_redirects=1`）；修复改网卡的运行值，持久化写成通配行
 `net.ipv4.conf.*.<参数>`，每块网卡出现时 udev 都会套用，与网卡名、创建先后无关。上表那类转发
 主机上，网卡自己的 `proxy_arp` 不判：Calico 的 `cali*` 网卡、路由模式虚拟化主机的网桥都靠它替
 身后的机器应答 ARP，清零就断网。
@@ -495,10 +495,9 @@ net.ipv4.conf.default.send_redirects = 0
 net.ipv4.conf.all.rp_filter = 1
 net.ipv4.conf.default.rp_filter = 1
 net.ipv4.icmp_echo_ignore_broadcasts = 1
-# 已有的网卡：通配行逐块网卡套用（压过 systemd 自带的同名通配行）
+# 已有的网卡：通配行逐块网卡套用（rp_filter 不用写：内核取 all 与网卡两者中较大的）
 net.ipv4.conf.*.accept_redirects = 0
 net.ipv4.conf.*.send_redirects = 0
-net.ipv4.conf.*.rp_filter = 1
 EOF
 
 # 启用了 ufw：它在 sysctl.d 之后套用自己的文件，那里的 log_martians 也改成 1
@@ -769,7 +768,8 @@ chmod 440 /etc/sudoers
 
 ### 4. 无主文件检测
 
-**检测内容**: 查找没有有效属主或属组的文件
+**检测内容**: 查找没有有效属主或属组的文件。这是提示，不计分：单人 VPS 上它们多半是 root 解压的
+压缩包、停着的容器的数据目录
 
 **为什么重要**: 无主文件可能是：
 - 用户被删除后遗留的文件
@@ -795,10 +795,12 @@ rm /path/to/orphan/file
 ### 5. 可疑 Cron 任务检测
 
 **检测内容**: 检查计划任务中是否存在可疑命令。注释行不看；包管理器（dpkg / rpm）确认
-内容未改动的软件包自带文件不报，例如 certbot 自带的 `/etc/cron.d/certbot`（它用 `perl -e` 随机延时）
+内容未改动的软件包自带文件不报，例如 certbot 自带的 `/etc/cron.d/certbot`（它用 `perl -e` 随机延时）。
+报告只列文件与命中的模式，不列条目本身：cron 行里常写着令牌或口令
 
 **检测的可疑模式**:
-- `curl ... | sh` 或 `wget ... | sh` - 从网络下载并执行
+- `curl ... | sh` 或 `wget ... | sh`，以及 `fetch` / `http_proxy=…` 后面接管道交给
+  `sh`、`bash`、`zsh`、`ash`、`dash` - 从网络下载并执行
 - `base64 -d` - Base64 解码（常用于混淆）
 - `/dev/tcp/` - Bash 网络连接
 - `nc -e` 或 `ncat -e` - Netcat 反向 shell
@@ -838,7 +840,13 @@ crontab -e  # 编辑并删除可疑行
 规则集也不算，报「入站规则只丢弃部分流量」（不计分），接着照没有防火墙处理：报未启用或未安装 UFW，给出相应修复。
 是 UFW 的话，再往下查它的默认策略、SSH 规则、宽松规则与 IPv6 设置；是别的防火墙就到此为止
 
-**为什么重要**: 防火墙是网络安全的第一道防线
+主机内没有防火墙时，严重度看这台机器在哪家云上：AWS、Azure、GCP、阿里云、OCI 新建的实例前面
+有一层默认拒绝入站的云防火墙（安全组、NSG、VPC 防火墙规则、安全列表），只放行 SSH 等少数端口，
+这时报低危，描述里点名那层防火墙；腾讯云与华为云在部分创建方式下默认给一个全放行的安全组，
+认不出的云和其余厂商也看不到前面有没有这一层，都维持中危。云防火墙在主机里看不见，
+你若在那边放开了全部端口，这一项照样只按厂商的默认来判
+
+**为什么重要**: 主机防火墙挡住的是云防火墙放进来、或者根本没有云防火墙时直达主机的流量
 
 **自动修复**: `ufw.install`（安全，仅 Debian / Ubuntu）；`ufw.enable`（高风险）。
 装 UFW 要是得先卸掉别的包（Debian 的 ufw 与 `iptables-persistent` 冲突，后者连同开机加载已存规则
@@ -1151,7 +1159,8 @@ docker run --cap-add NET_ADMIN myimage
 
 ### 3. Root 用户容器检测
 
-**检测内容**: 检查容器是否以 root 用户运行
+**检测内容**: 检查容器是否以 root 用户运行。nginx、traefik、caddy 等官方镜像的主进程就是 root，
+所以这一项只列出、不计分；和挂载宿主机敏感路径或 `docker.sock` 合在一起看才是高风险信号
 
 **自动修复**: 无（仅告警）
 
@@ -1179,7 +1188,9 @@ docker run --user 1000:1000 myimage
 **检测内容**: 检查 dockerd **正在用的** `no-new-privileges`：新容器里的进程不能再通过 setuid
 等方式提权。答案取自 `docker info`（Engine 24 起），所以只写进 `daemon.json`、还没加载的设置
 不算数；更老的 dockerd 或 dockerd 没在跑时才退回去读配置。设置必须重启 dockerd 才生效，且只对
-此后新建的容器生效
+此后新建的容器生效。dockerd 没有默认开启、但每个在跑的容器都在自己的 `security_opt` 里设了
+（compose 里逐个服务写 `security_opt: [no-new-privileges:true]`）也算通过；一个容器都没在跑时
+只看 dockerd。这一项不计分
 
 `live-restore` 不检查：它只决定 dockerd 重启时容器是否继续跑，在 Swarm 节点上开了它，dockerd
 下次启动直接退出。修复时会读它，用来在确认里说清这次重启停不停容器
@@ -1214,11 +1225,17 @@ docker info --format '{{json .SecurityOptions}}'   # Engine 24 起应含 name=no
 本模块的发现全部只告警，vpssec 不做任何自动处置。处置之前先保留证据（进程信息、可疑文件的
 副本、日志），删掉之后就无从查起入侵是怎么发生的。
 
+这些发现是主机可能已被入侵的迹象，不是配置缺口，所以不计分。终端、`summary.md` 与 SARIF 都把它们
+放在最前面的「入侵迹象」一节（SARIF 里排在结果最前、带 `intrusion-indicator` 标签），`summary.json`
+里这类检查带 `intrusion_indicator: true`。什么都没命中时，那一节写「本轮恶意软件启发式检测未命中」，
+并列出这些启发式不查、要自己去看的持久化位置：systemd 单元、crontab 与 `/etc/cron.*`、各账户的
+`~/.ssh/authorized_keys`。
+
 ### 1. 隐藏进程检测
 
 **检测内容**: 通过比较 `/proc` 和 `ps` 输出检测隐藏进程。没装 procps（没有 `ps`、`pgrep`）时，
 隐藏进程、挖矿进程、CPU 异常与反向 Shell 四项不跑，改报一条不计分的 `malware.procps_missing`，
-并且不再给出「未发现恶意软件迹象」
+并且不再给出「本轮恶意软件启发式检测未命中」
 
 **为什么重要**: Rootkit 通常会隐藏其进程
 
@@ -1296,7 +1313,7 @@ systemctl list-units --type=service
 
 ### 4. WebShell 检测
 
-**检测内容**: 读 Web 目录（`/var/www`、`/home/*/public_html` 等）下每一个 `.php` 文件的内容，不限深度与数量；整次遍历受 `VPSSEC_FS_TIMEOUT` 约束，超时则报「恶意软件扫描不完整」，不报「未发现恶意软件指标」
+**检测内容**: 读 Web 目录（`/var/www`、`/home/*/public_html` 等）下每一个 `.php` 文件的内容，不限深度与数量；整次遍历受 `VPSSEC_FS_TIMEOUT` 约束，超时则报「恶意软件扫描不完整」，不报「本轮恶意软件启发式检测未命中」
 
 **检测模式**（只看内容，文件名与权限不作为证据）:
 - `eval($_POST[...])`
@@ -1527,8 +1544,8 @@ preflight/timezone 会自动随任何 `--include` 一起运行，无需手动列
 | `required` | 始终计入分数 | SSH 认证、防火墙、kernel ASLR |
 | `recommended` | 始终计入分数，与 `required` 同权 | fail2ban、AppArmor、内核网络参数 |
 | `conditional` | 仅当组件已安装时计入 | Docker、Nginx、Cloudflared |
-| `optional` | 只在 `--strict` 下计入 | SSH 弱算法、fail2ban 的 maxretry、Nginx 的 DoS 加固、SGID 文件 |
-| `info` | 不影响分数 | 云厂商识别、auditd、alerts、backup |
+| `optional` | 只在 `--strict` 下计入 | SSH 弱算法、fail2ban 的 maxretry、Nginx 的请求头与请求体超时、SGID 文件 |
+| `info` | 不影响分数 | 云厂商识别、auditd、logrotate、alerts、backup、恶意软件检测（入侵迹象） |
 
 这样保证没使用的组件不会拖累分数。
 
@@ -1540,7 +1557,7 @@ preflight/timezone 会自动随任何 `--include` 一起运行，无需手动列
 
 | 模块 | 用途 |
 |---|---|
-| `preflight` | 环境预检（系统、网络、依赖、监听端口计数） |
+| `preflight` | 环境预检（系统、网络、缺了哪些可选工具） |
 | `timezone` | 时区与 NTP 时间同步 |
 
 云厂商识别不靠 `cloud` 模块：`--include` / `--exclude` 怎么选都会做，`users`、`ssh` 等模块照常按它判断。
@@ -1550,21 +1567,21 @@ preflight/timezone 会自动随任何 `--include` 一起运行，无需手动列
 | 模块 | 用途 |
 |---|---|
 | `cloud` | 云 Agent 识别 + IMDS 姿态（IMDSv1/v2、user-data 凭据扫描、多云 tier1/tier2 覆盖） |
-| `users` | 用户安全（UID 0、空密码、重复 UID、NOPASSWD sudo、哈希方法、faillog、sudoers 语法） |
-| `ssh` | SSH 加固（密码认证、root 登录、SSH-7408 全量选项） |
+| `users` | 用户安全（UID 0、空密码、重复 UID、NOPASSWD sudo、哈希方法、sudoers 语法） |
+| `ssh` | SSH 加固（密码认证、root 登录、SSH-7408 选项） |
 | `ufw` | 防火墙（UFW/firewalld/iptables/nftables；只认真正在过滤入站的规则集） |
 | `fail2ban` | Fail2ban 服务 + SSH jail + 活动 jail 清单 |
 | `networking` | 监听端口（公网/loopback 区分、危险端口黑名单、混杂模式接口） |
 | `update` | 系统更新（安全更新、自动更新、内核版本不匹配 reboot 检测） |
 | `kernel` | 内核加固（ASLR、sysctl 网络/安全参数、IPv6、少用协议模块黑名单） |
-| `filesystem` | 文件系统（SUID/SGID、权限、umask、敏感文件含 shadow- 备份） |
+| `filesystem` | 文件系统（SUID/SGID、权限、umask、敏感文件含 shadow- 备份、可疑 cron 条目） |
 | `baseline` | 基线（AppArmor/SELinux、未用服务、文件完整性工具、传统不安全服务） |
 | `docker` | Docker 安全（特权容器、暴露端口、host-network、env 凭据、内存限制） |
 | `nginx` | Nginx 兜底 + DoS 加固（CIS 5.2.1 超时、速率限制） |
 | `webapp` | Web 应用（Nginx/Apache/PHP 配置、SSL、敏感文件） |
 | `malware` | 恶意软件检测（rootkit、挖矿、webshell、反向 shell、已删二进制进程） |
-| `logging` | 日志与审计（journald、auditd、logrotate） |
-| `scheduling` | cron/at 任务清单 + 供应链模式扫描 |
+| `logging` | 日志与审计（journald、auditd、logrotate、24 小时内的 SSH 登录失败数） |
+| `scheduling` | at 任务清单（cron 条目由 filesystem 扫描） |
 
 ### 可选模块
 

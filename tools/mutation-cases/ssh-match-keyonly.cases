@@ -1,8 +1,21 @@
 # Mutation cases: tests/test_fail2ban_audit.bats against modules/ssh.sh.
 # mutate-suite: modules/ssh.sh tests/test_fail2ban_audit.bats
 #
-# The Match overrides fail2ban reads to tell whether SSH could take a password.
+# _ssh_key_only, which fail2ban and logging both ask whether SSH could take a
+# password, and the Match overrides it reads.
 
 run_case "match/kbdint-unjudged" 1 \
-    '    local judged="PasswordAuthentication KbdInteractiveAuthentication AuthenticationMethods PermitRootLogin PubkeyAuthentication PermitEmptyPasswords MaxAuthTries AllowUsers AllowGroups DenyUsers DenyGroups"' \
-    '    local judged="PasswordAuthentication PermitRootLogin PubkeyAuthentication PermitEmptyPasswords MaxAuthTries AllowUsers AllowGroups DenyUsers DenyGroups"'
+    '    local judged="PasswordAuthentication KbdInteractiveAuthentication AuthenticationMethods PermitRootLogin PubkeyAuthentication PermitEmptyPasswords MaxAuthTries ClientAliveCountMax TCPKeepAlive AllowUsers AllowGroups DenyUsers DenyGroups"' \
+    '    local judged="PasswordAuthentication PermitRootLogin PubkeyAuthentication PermitEmptyPasswords MaxAuthTries ClientAliveCountMax TCPKeepAlive AllowUsers AllowGroups DenyUsers DenyGroups"'
+
+run_case "keyonly/password-ignored" 1 \
+    '    _ssh_password_auth_disabled || return 1' \
+    '    :'
+
+run_case "keyonly/match-ignored" 1 \
+    "    ! grep -qE \$'^(PasswordAuthentication|KbdInteractiveAuthentication|AuthenticationMethods)\\t' <<< \"\$overrides\"" \
+    '    true'
+
+run_case "keyonly/match-kbdint-ignored" 1 \
+    "    ! grep -qE \$'^(PasswordAuthentication|KbdInteractiveAuthentication|AuthenticationMethods)\\t' <<< \"\$overrides\"" \
+    "    ! grep -qE \$'^(PasswordAuthentication|AuthenticationMethods)\\t' <<< \"\$overrides\""

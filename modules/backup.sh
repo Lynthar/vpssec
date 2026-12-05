@@ -82,9 +82,6 @@ backup_audit() {
     if [[ -n "$tools" ]]; then
         print_item "$(i18n 'backup.check_scheduled')"
         _backup_audit_scheduled
-
-        print_item "$(i18n 'backup.check_critical_paths')"
-        _backup_audit_critical_paths
     fi
 }
 
@@ -149,29 +146,6 @@ _backup_audit_scheduled() {
             fix="backup.generate_templates"
         print_severity "low" "$(i18n 'backup.no_scheduled')"
     fi
-}
-
-_backup_audit_critical_paths() {
-    local critical_paths=(
-        "/etc"
-        "/home"
-        "/var/www"
-        "/var/lib/docker/volumes"
-        "/opt"
-    )
-
-    local existing=()
-    for path in "${critical_paths[@]}"; do
-        if [[ -d "$path" ]]; then
-            existing+=("$path")
-        fi
-    done
-
-    local paths_list="${existing[*]}"
-    check_emit "backup.critical_paths" low passed \
-        title="$(i18n 'backup.paths_identified')" \
-        desc="$(i18n 'backup.paths_list' "paths=$paths_list")"
-    print_ok "$(i18n 'backup.critical_paths' "paths=$paths_list")"
 }
 
 # --- Backup Fix Functions ---

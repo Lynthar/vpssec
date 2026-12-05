@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 # The reports people read say what summary.json says: every check lands somewhere,
-# an unfinished scan says so before the score, advice runs on this host, each
-# finding says whether it is scored, and host data carries no control bytes.
+# intrusion indicators and an unfinished scan come before the score, advice runs on
+# this host, each finding says whether it is scored, and host data has no control bytes.
 
 load helpers.bash
 
@@ -81,6 +81,88 @@ _md_section_text() {
     [[ " ${VPSSEC_MODULES_FAILED[*]} " == *" kernel "* ]]
 }
 
+# ---- intrusion indicators, first in every report ------------------------------------
+
+_intrusion_and_others() {
+    _add ssh.password_auth_enabled ssh high failed "Password auth" "" "" ""
+    _add malware.reverse_shell malware high failed "Reverse shell: 1" "PID 42: bash" "Investigate" ""
+    _add malware.cpu_anomaly malware medium failed "High CPU: 1" "PID 7 (99%): /tmp/k" "" ""
+    _add malware.procps_missing malware info failed "Process checks skipped" "Not checked: x" "" ""
+}
+
+@test "markdown: intrusion indicators open the report, before the score, and stay listed below" {
+    _intrusion_and_others
+    report_generate_markdown "$md" >/dev/null
+    local section score
+    section=$(grep -n '^## Intrusion indicators$' "$md" | cut -d: -f1)
+    score=$(grep -n 'Security Score' "$md" | cut -d: -f1)
+    [ -n "$section" ] && (( section < score ))
+    run _md_section_text 'Intrusion indicators'
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"- 🔴 **Reverse shell: 1**: PID 42: bash"* ]]
+    [[ "$output" == *"- 🟡 **High CPU: 1**: PID 7 (99%): /tmp/k"* ]]
+    [[ "$output" != *"Process checks skipped"* && "$output" != *"Password auth"* ]]
+    _md_section_text 'High Severity Issues' | grep -qx '#### Reverse shell: 1 _(not scored)_'
+}
+
+@test "markdown: with no indicator, the section carries the clean verdict and its limits" {
+    _add ssh.password_auth_enabled ssh high failed "Password auth" "" "" ""
+    _add malware.clean malware info passed "No malware heuristic hit this run" \
+        "Persistence is outside them: review systemd units" "" ""
+    report_generate_markdown "$md" >/dev/null
+    _md_section_text 'Intrusion indicators' \
+        | grep -qxF -- '- 🟢 **No malware heuristic hit this run**: Persistence is outside them: review systemd units'
+}
+
+@test "markdown: no intrusion section where the malware scan reached no verdict" {
+    _add ssh.password_auth_enabled ssh high failed "Password auth" "" "" ""
+    _add malware.procps_missing malware info failed "Process checks skipped" "" "" ""
+    report_generate_markdown "$md" >/dev/null
+    grep -q '^## High Severity Issues$' "$md"
+    _vpssec_refute grep -q '^## Intrusion indicators' "$md"
+}
+
+@test "terminal: intrusion indicators come before every category, a clean verdict with its limits" {
+    VPSSEC_QUIET_SCAN=0
+    _intrusion_and_others
+    run report_print_details
+    local section first
+    section=$(grep -n 'Intrusion indicators' <<<"$output" | cut -d: -f1)
+    first=$(grep -n 'Password auth' <<<"$output" | head -1 | cut -d: -f1)
+    [ -n "$section" ] && (( section < first ))
+    sed -n "$((section + 1)),$((section + 2))p" <<<"$output" | grep -q '✗ Reverse shell: 1'
+    sed -n "$((section + 1)),$((section + 2))p" <<<"$output" | grep -q '● High CPU: 1'
+    [ "$(grep -c 'Process checks skipped' <<<"$output")" -eq 1 ]
+
+    state_init
+    _add malware.clean malware info passed "No malware heuristic hit this run" "Review systemd units" "" ""
+    run report_print_details
+    section=$(grep -n 'Intrusion indicators' <<<"$output" | cut -d: -f1)
+    sed -n "$((section + 1))p" <<<"$output" | grep -q '✓ No malware heuristic hit this run'
+    sed -n "$((section + 2))p" <<<"$output" | grep -q 'Review systemd units'
+}
+
+@test "sarif: intrusion indicators lead the results, tagged, and nothing else is" {
+    _intrusion_and_others
+    local s="$BATS_TEST_TMPDIR/summary.sarif"
+    report_generate_sarif "$s" >/dev/null
+    jq -e '[.runs[0].results[].ruleId] == ["malware.reverse_shell", "malware.cpu_anomaly",
+        "ssh.password_auth_enabled", "malware.procps_missing"]' "$s"
+    jq -e '[.runs[0].results[] | .properties.tags // [] | index("intrusion-indicator") != null]
+        == [true, true, false, false]' "$s"
+    jq -e '[.runs[0].tool.driver.rules[] | select(.properties.tags // [] | index("intrusion-indicator"))
+        | .id] == ["malware.reverse_shell", "malware.cpu_anomaly"]' "$s"
+}
+
+@test "json: an intrusion indicator is marked and unscored, a tool state and other findings are not marked" {
+    _intrusion_and_others
+    local j="$BATS_TEST_TMPDIR/summary.json"
+    report_generate_json "$j" >/dev/null
+    jq -e '[.checks[] | select(.intrusion_indicator == true) | .id]
+        == ["malware.reverse_shell", "malware.cpu_anomaly"]' "$j"
+    jq -e '[.checks[] | select(.intrusion_indicator) | .scored] == [false, false]' "$j"
+}
+
 # ---- runnable advice ---------------------------------------------------------------
 
 @test "next steps: an audit-only distro is not told to run guide or rollback" {
@@ -129,19 +211,19 @@ _md_section_text() {
 
 @test "json: each check says whether it is scored" {
     _add ssh.password_auth_enabled ssh high failed "Password auth" "" "" ""
-    _add users.faillog_disabled users low failed "Faillog off" "" "" ""
+    _add users.suspicious_names users low failed "Suspicious names" "" "" ""
     report_generate_json "$BATS_TEST_TMPDIR/summary.json" >/dev/null
     jq -e '.checks[] | select(.id == "ssh.password_auth_enabled") | .scored == true' \
         "$BATS_TEST_TMPDIR/summary.json"
-    jq -e '.checks[] | select(.id == "users.faillog_disabled") | .scored == false' \
+    jq -e '.checks[] | select(.id == "users.suspicious_names") | .scored == false' \
         "$BATS_TEST_TMPDIR/summary.json"
 }
 
 @test "markdown: an unscored finding is marked at its heading; the table lists severities only" {
     _add ssh.password_auth_enabled ssh high failed "Password auth" "" "" ""
-    _add users.faillog_disabled users low failed "Faillog off" "" "" ""
+    _add users.suspicious_names users low failed "Suspicious names" "" "" ""
     report_generate_markdown "$md" >/dev/null
-    grep -qx '#### Faillog off _(not scored)_' "$md"
+    grep -qx '#### Suspicious names _(not scored)_' "$md"
     grep -qx '#### Password auth' "$md"
     grep -q '^| Severity | Count |$' "$md"
     _vpssec_refute grep -q 'Advisory' "$md"

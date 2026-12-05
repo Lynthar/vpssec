@@ -77,10 +77,7 @@ _audit() {
 _DOS_DEFAULTS=(
     'nginx.client_body_timeout_high failed low'
     'nginx.client_header_timeout_high failed low'
-    'nginx.keepalive_timeout_high failed low'
-    'nginx.no_rate_limiting failed low'
-    'nginx.reset_timedout_connection_off failed low'
-    'nginx.send_timeout_high failed low'
+    'nginx.dos_hardening_defaults failed low'
 )
 
 _expect() {

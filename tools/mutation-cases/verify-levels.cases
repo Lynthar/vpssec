@@ -5,7 +5,7 @@
 # the getter disables the gate.
 
 run_case "verify-map/nnp-entry-hollowed" 1 \
-    '    ["docker.enable_no_new_privileges"]="_docker_check_no_new_privileges"' \
+    '    ["docker.enable_no_new_privileges"]="_docker_nnp_in_effect"' \
     '    ["docker.enable_no_new_privileges"]=""'
 
 run_case "verify-map/getter-hollowed" 1 \

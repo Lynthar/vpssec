@@ -4,10 +4,8 @@
 # Paired with the AUDIT-predicate suite only; the four fixes have their own file
 # (fail2ban.cases).
 #
-# _f2b_has_custom_config decides fail2ban.custom_config vs fail2ban.default_config.
-# Both are `optional` category, so nothing here moves a host's score unless
-# --strict is in play; what it moves is whether the report tells a tuned host it is
-# running stock defaults.
+# _f2b_has_custom_config decides whether fail2ban.install also writes the sshd jail
+# drop-in: on a host someone has tuned it must not, on a stock install it must.
 
 # ---------------------------------------------------------------------------
 # jail.local half.

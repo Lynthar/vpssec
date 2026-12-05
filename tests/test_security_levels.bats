@@ -99,8 +99,8 @@ setup() {
 
 @test "score category: a clean cron scan is info, like the heuristic it answers" {
     # A scored pass let a pattern match that finds nothing raise the score.
-    [ "${CHECK_SCORE_CATEGORY[scheduling.cron_fetches_internet]}" = "info" ]
-    [ "${CHECK_SCORE_CATEGORY[scheduling.cron_clean]}" = "info" ]
+    [ "${CHECK_SCORE_CATEGORY[filesystem.suspicious_cron]}" = "info" ]
+    [ "${CHECK_SCORE_CATEGORY[filesystem.cron_ok]}" = "info" ]
 }
 
 @test "get_fix_safety: MaxAuthTries asks first, and its warning names IdentitiesOnly" {
@@ -111,11 +111,6 @@ setup() {
     [[ "$(get_fix_warning ssh.set_max_auth_tries)" == *IdentitiesOnly* ]]
     i18n_load en_US
     [[ "$(get_fix_warning ssh.set_max_auth_tries)" == *IdentitiesOnly* ]]
-}
-
-@test "score category: sudo logging is info, both of its states passing" {
-    [ "${CHECK_SCORE_CATEGORY[logging.sudo_logging_ok]}" = "info" ]
-    [ "${CHECK_SCORE_CATEGORY[logging.sudo_no_events]}" = "info" ]
 }
 
 @test "score category: a check vpssec could not answer scores nothing" {
@@ -155,7 +150,7 @@ setup() {
         "$(_vpssec_repo_root)"/modules/*.sh)
     pairs=$(sed -n 's/^pairs //p' <<<"$out")
     stray=$(grep -v -e '^pairs ' -e '^baseline\.sh:_baseline_audit_apparmor:' <<<"$out" || true)
-    [ "$pairs" -gt 50 ]
+    [ "$pairs" -gt 30 ]
     [ -z "$stray" ] || { echo "scored pass, unscored failures: $stray" >&2; return 1; }
 }
 
@@ -173,6 +168,37 @@ setup() {
             return 1
         fi
     done
+}
+
+# Every malware failure the module can emit, by id: the intrusion indicators must
+# be drawn from these, and each of these must be one or a state of the tool itself.
+_malware_failures() {
+    grep -oE '_malware_emit_finding "malware\.[a-z0-9_]+" [^ ]+ failed' \
+        "$(_vpssec_repo_root)/modules/malware.sh" | cut -d'"' -f2 | LC_ALL=C sort -u
+}
+
+@test "intrusion indicators: each is a malware failure that scores nothing" {
+    # Unscored, they lead every report instead; a scored one would also move
+    # a score that measures configuration, not compromise.
+    local id stray=""
+    (( ${#INTRUSION_CHECKS[@]} > 10 ))
+    for id in "${INTRUSION_CHECKS[@]}"; do
+        grep -qx "$id" <<<"$(_malware_failures)" || stray+="$id (not emitted as a failure) "
+        [[ "${CHECK_SCORE_CATEGORY[$id]:-}" == info ]] || stray+="$id (scored) "
+    done
+    [ -z "$stray" ] || { echo "$stray" >&2; return 1; }
+}
+
+@test "intrusion indicators: every malware failure is one, or a state of the scan itself" {
+    # A new detector left out of the table would sit unscored and unseen among the lows.
+    local id missing=""
+    while read -r id; do
+        [[ " ${INTRUSION_CHECKS[*]} " == *" $id "* ]] && continue
+        [[ "$id" =~ _(packaged|unreadable|missing|incomplete)$ ]] && continue
+        missing+="$id "
+    done < <(_malware_failures)
+    [ "$(_malware_failures | wc -l)" -gt 15 ]
+    [ -z "$missing" ] || { echo "neither an indicator nor a tool state: $missing" >&2; return 1; }
 }
 
 @test "users.* findings are all alert_only or absent" {

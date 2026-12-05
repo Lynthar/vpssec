@@ -369,76 +369,47 @@ _nginx_audit_dos_hardening() {
     local effective
     effective=$(nginx_statements <<<"$NGINX_DUMP")
 
-    local issues=()
-
-    # 1. client_header_timeout — CIS 5.2.1, default 60s, recommended ≤10s.
+    # client_header_timeout / client_body_timeout: CIS NGINX 5.2.1 asks ≤10s; nginx's
+    # default is 60s (nginx.org ngx_http_core_module). Optional: gRPC and streamed uploads
+    # need a long body timeout, so the value is the operator's call.
     local cht_raw cht cht_where
     IFS=$'\t' read -r cht cht_raw cht_where <<< "$(_nginx_directive_max "$effective" client_header_timeout 60s)"
     if (( cht > 10 )); then
         check_emit "nginx.client_header_timeout_high" low failed \
             desc="$(i18n 'nginx.client_header_timeout_high_desc' "cht_raw=$cht_raw" "where=$cht_where")" \
             suggestion="$(i18n 'nginx.fix_dos_timeouts')"
-        issues+=("client_header_timeout=$cht_raw")
         print_severity "low" "$(i18n 'nginx.client_header_timeout_high'): $cht_raw"
     fi
 
-    # 2. client_body_timeout — CIS 5.2.1, default 60s, recommended ≤10s.
     local cbt_raw cbt cbt_where
     IFS=$'\t' read -r cbt cbt_raw cbt_where <<< "$(_nginx_directive_max "$effective" client_body_timeout 60s)"
     if (( cbt > 10 )); then
         check_emit "nginx.client_body_timeout_high" low failed \
             desc="$(i18n 'nginx.client_body_timeout_high_desc' "cbt_raw=$cbt_raw" "where=$cbt_where")" \
             suggestion="$(i18n 'nginx.fix_dos_timeouts')"
-        issues+=("client_body_timeout=$cbt_raw")
         print_severity "low" "$(i18n 'nginx.client_body_timeout_high'): $cbt_raw"
     fi
 
-    # 3. keepalive_timeout — default 75s, recommended ≤30s (F5 NGINX STIG).
-    local kt_raw kt kt_where
-    IFS=$'\t' read -r kt kt_raw kt_where <<< "$(_nginx_directive_max "$effective" keepalive_timeout 75s)"
-    if (( kt > 30 )); then
-        check_emit "nginx.keepalive_timeout_high" low failed \
-            desc="$(i18n 'nginx.keepalive_timeout_high_desc' "kt_raw=$kt_raw" "where=$kt_where")" \
-            suggestion="$(i18n 'nginx.fix_dos_keepalive')"
-        issues+=("keepalive_timeout=$kt_raw")
-        print_severity "low" "$(i18n 'nginx.keepalive_timeout_high'): $kt_raw"
-    fi
+    # The rest, one unscored finding naming each left as nginx ships it or looser: defaults
+    # keepalive_timeout 75s, send_timeout 60s, reset_timedout_connection off, and no rate
+    # limit until a limit_req applies one; a limit_req_zone alone limits nothing.
+    local items=() raw secs where
+    IFS=$'\t' read -r secs raw where <<< "$(_nginx_directive_max "$effective" keepalive_timeout 75s)"
+    (( secs > 30 )) && items+=("$(i18n 'nginx.dos_item_keepalive' "raw=$raw" "where=$where")")
+    IFS=$'\t' read -r secs raw where <<< "$(_nginx_directive_max "$effective" send_timeout 60s)"
+    (( secs > 10 )) && items+=("$(i18n 'nginx.dos_item_send' "raw=$raw" "where=$where")")
+    _nginx_has_directive "$effective" limit_req || items+=("$(i18n 'nginx.dos_item_rate')")
+    [[ "$(_nginx_get_directive_value "$effective" reset_timedout_connection off)" == on ]] \
+        || items+=("$(i18n 'nginx.dos_item_reset')")
 
-    # 4. send_timeout — default 60s, recommended ≤10s.
-    local st_raw st st_where
-    IFS=$'\t' read -r st st_raw st_where <<< "$(_nginx_directive_max "$effective" send_timeout 60s)"
-    if (( st > 10 )); then
-        check_emit "nginx.send_timeout_high" low failed \
-            desc="$(i18n 'nginx.send_timeout_high_desc' "st_raw=$st_raw" "where=$st_where")" \
-            suggestion="$(i18n 'nginx.fix_dos_timeouts')"
-        issues+=("send_timeout=$st_raw")
-        print_severity "low" "$(i18n 'nginx.send_timeout_high'): $st_raw"
-    fi
-
-    # 5. Rate limiting presence — no severity escalation: many static
-    # / internal sites legitimately don't need it. Recorded as low.
-    if ! _nginx_has_directive "$effective" "limit_req_zone"; then
-        check_emit "nginx.no_rate_limiting" low failed \
-            desc="$(i18n 'nginx.no_rate_limiting_desc')" \
-            suggestion="$(i18n 'nginx.fix_dos_rate_limit')"
-        issues+=("no_rate_limiting")
-        print_severity "low" "$(i18n 'nginx.no_rate_limiting')"
-    fi
-
-    # 6. reset_timedout_connection — default off, nginx mitigation guide
-    # explicitly recommends "on" to close lingering misbehaving clients.
-    local rtc
-    rtc=$(_nginx_get_directive_value "$effective" "reset_timedout_connection" "off")
-    if [[ "$rtc" != "on" ]]; then
-        check_emit "nginx.reset_timedout_connection_off" low failed \
-            desc="$(i18n 'nginx.reset_timedout_connection_off_desc')" \
-            suggestion="$(i18n 'nginx.fix_dos_reset_timedout')"
-        issues+=("reset_timedout_connection=off")
-        print_severity "low" "$(i18n 'nginx.reset_timedout_connection_off')"
-    fi
-
-    # Positive companion — only when EVERY directive met the threshold.
-    if (( ${#issues[@]} == 0 )); then
+    if (( ${#items[@]} )); then
+        local list; list=$(printf '%s; ' "${items[@]}")
+        check_emit "nginx.dos_hardening_defaults" low failed \
+            title="$(i18n 'nginx.dos_hardening_defaults' "count=${#items[@]}")" \
+            desc="$(i18n 'nginx.dos_hardening_defaults_desc' "list=${list%; }")" \
+            suggestion="$(i18n 'nginx.fix_dos_defaults')"
+        print_info "$(i18n 'nginx.dos_hardening_defaults' "count=${#items[@]}")"
+    else
         check_emit "nginx.dos_hardening_ok" low passed \
             desc="$(i18n 'nginx.dos_hardening_ok_desc')"
         print_ok "$(i18n 'nginx.dos_hardening_ok')"

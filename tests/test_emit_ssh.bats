@@ -34,11 +34,11 @@ _audit() { if "$@"; then :; fi; }
     [ "$(_vpssec_emitted ssh.)" = "ssh.root_login_enabled failed high" ]
 }
 
-@test "root may log in but every password path is off: root login is a medium failure" {
+@test "root may log in but every password path is off: root login is a low failure" {
     _sshd_config 'PermitRootLogin yes' 'PasswordAuthentication no' \
         'KbdInteractiveAuthentication no' 'UsePAM yes'
     _audit _ssh_audit_root_login
-    [ "$(_vpssec_emitted ssh.)" = "ssh.root_login_enabled failed medium" ]
+    [ "$(_vpssec_emitted ssh.)" = "ssh.root_login_enabled failed low" ]
 }
 
 @test "PermitRootLogin no: root login passes" {

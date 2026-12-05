@@ -92,13 +92,40 @@ _journal_is() {
     [ "$(_vpssec_emitted logging.)" = "logging.logrotate_not_configured failed low" ]
 }
 
-@test "logging emit: 150 rejected passwords in a day on a password-login host is ssh_many_failures" {
-    # sshd -T reports password logins on, so each of these attempts could have got in.
+# sshd -T answering from the sshd_config lines given, with ssh.sh loaded as the
+# engine's earlier ssh pass leaves it: whether sshd takes a password is its answer.
+_sshd_says() {
+    # shellcheck source=/dev/null
+    source "$(_vpssec_repo_root)/modules/ssh.sh"
+    declare -gA VPSSEC_MODULE_LOADED=([ssh]=1)
     SSH_CONFIG="$etc/ssh/sshd_config"
     SSH_DROPIN_DIR="$etc/ssh/sshd_config.d"
     mkdir -p "$SSH_DROPIN_DIR"
-    printf 'PasswordAuthentication yes\n' > "$SSH_CONFIG"
+    printf '%s\n' "$@" > "$SSH_CONFIG"
     _vpssec_stub_sshd_merging
+}
+
+@test "logging emit: 150 rejected logins in a day on a password-login host is ssh_many_failures" {
+    _sshd_says 'PasswordAuthentication yes'
+    _journal_is bruteforce
+
+    _audit _logging_audit_ssh_logs
+
+    [ "$(_vpssec_emitted logging.)" = "logging.ssh_many_failures failed low" ]
+}
+
+@test "logging emit: 150 rejected logins where sshd takes no password is ssh_logs_ok" {
+    _sshd_says 'PasswordAuthentication no' 'KbdInteractiveAuthentication no'
+    _journal_is bruteforce
+
+    _audit _logging_audit_ssh_logs
+
+    [ "$(_vpssec_emitted logging.)" = "logging.ssh_logs_ok passed low" ]
+}
+
+@test "logging emit: an sshd that cannot report its config counts as taking passwords" {
+    _sshd_says 'PasswordAuthentication no' 'KbdInteractiveAuthentication no'
+    _vpssec_stub sshd 255
     _journal_is bruteforce
 
     _audit _logging_audit_ssh_logs

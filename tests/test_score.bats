@@ -48,7 +48,7 @@ _write_checks() {
     _write_checks \
         "ssh.password_auth_disabled|low|passed" \
         "ssh.root_login_disabled|low|passed" \
-        "ufw.enabled|low|passed"
+        "ufw.firewall_active|low|passed"
     run calculate_score
     [ "$output" = "100" ]
 }
@@ -59,7 +59,7 @@ _write_checks() {
     _write_checks \
         "ssh.password_auth_enabled|high|failed" \
         "ssh.root_login_disabled|low|passed" \
-        "ufw.enabled|low|passed"
+        "ufw.firewall_active|low|passed"
     run calculate_score
     [ "$output" = "61" ]
 }
@@ -70,7 +70,7 @@ _write_checks() {
     _write_checks \
         "ssh.password_auth_disabled|low|passed" \
         "ssh.root_login_disabled|low|passed" \
-        "ufw.enabled|low|passed" \
+        "ufw.firewall_active|low|passed" \
         "fail2ban.service_inactive|medium|failed"
     run calculate_score
     [ "$output" = "74" ]
@@ -83,10 +83,21 @@ _write_checks() {
     _write_checks \
         "ssh.password_auth_disabled|low|passed" \
         "ssh.root_login_disabled|low|passed" \
-        "ufw.enabled|low|passed" \
+        "ufw.firewall_active|low|passed" \
         "ssh.x11_forwarding_enabled|low|failed"   # info, ignored
     run calculate_score
     [ "$output" = "100" ]
+}
+
+@test "calculate_score: an intrusion indicator is counted as high but moves no score" {
+    # The score measures configuration; signs of compromise lead the report instead.
+    _write_checks \
+        "ssh.password_auth_disabled|low|passed" \
+        "malware.hidden_processes|high|failed" \
+        "malware.webshell|high|failed"
+    run calculate_score
+    [ "$output" = "100" ]
+    [ "$(get_check_stats | jq '.high')" = 2 ]
 }
 
 @test "calculate_score: an id missing from the category map is not scored" {
@@ -122,8 +133,8 @@ _write_checks() {
         "ssh.root_login_disabled|low|passed"
         "ssh.pubkey_enabled|low|passed"
         "ssh.empty_password_denied|low|passed"
-        "ssh.admin_user_exists|low|passed"
-        "ufw.enabled|low|passed"
+        "filesystem.suid_ok|low|passed"
+        "ufw.rules_ok|low|passed"
         "ufw.firewall_active|low|passed"
         "ufw.default_deny|low|passed"
         "ufw.ssh_allowed|low|passed"

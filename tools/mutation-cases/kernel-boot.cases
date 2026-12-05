@@ -70,11 +70,11 @@ run_case "conf/link-not-followed" 1 \
     '            [[ "$(readlink -f "$f")" == "$real" ]] && { linked=1; break; }' \
     '            :'
 
-# A forwarding host's rp_filter=2 is skipped by the scan; judged, the table's 1
-# reports systemd's own 50-default.conf as reverting it.
-run_case "scan/forwarding-loose-rp_filter-judged" 1 \
-    '            [[ "$(_kernel_get_sysctl "$param" 2>/dev/null)" == "2" ]] && continue' \
-    '            :'
+# A forwarding host's rp_filter=2 skipped by the scan again: a file setting 0 after
+# systemd's 50-default.conf goes unreported there.
+run_case "scan/forwarding-loose-rp_filter-skipped" 1 \
+    '            expected="2|1"' \
+    '            [[ "$(_kernel_get_sysctl "$param")" == 2 ]] && continue; expected="2|1"'
 
 # ---- ufw's sysctl file, applied after systemd-sysctl -------------------------
 

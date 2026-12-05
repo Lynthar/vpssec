@@ -22,6 +22,10 @@ _report_modules_scope() {
     echo "${VPSSEC_INCLUDE:-all}"
 }
 
+# jq: whether a check is an intrusion indicator, given INTRUSION_CHECKS as $intr.
+# The id binds first: inside `$intr | ...` the input is the array, not the check.
+_REPORT_JQ_INTRUSION='def intrusion($intr): .status == "failed" and ((.id as $i | $intr | index($i)) != null);'
+
 # Generate JSON report
 report_generate_json() {
     local output_file="${1:-${VPSSEC_REPORTS}/summary.json}"
@@ -83,7 +87,8 @@ report_generate_json() {
         --argjson score "$score" \
         --argjson stats "$stats" \
         --argjson tmpl_fixes "$(fix_template_only_ids_json)" \
-        '
+        --argjson intr "$(intrusion_ids_json)" \
+        "$_REPORT_JQ_INTRUSION"'
         input as $checks
         # Set ONLY where true: absence from FIX_TEMPLATE_ONLY is no evidence
         # that a fix is direct. $fid binds before the pipe because inside
@@ -93,6 +98,7 @@ report_generate_json() {
             | if $fid != "" and ($tmpl_fixes | index($fid))
               then . + {fix_type: "template_only"}
               else . end
+            | if intrusion($intr) then . + {intrusion_indicator: true} else . end
         )) as $checks_typed
         | {
             meta: {
@@ -191,7 +197,8 @@ report_generate_markdown() {
 
 EOF
 
-    # Before the score: a scan that did not finish must be read as such.
+    # Before the score: signs of compromise first, then a scan that did not finish.
+    _md_intrusion "$checks"
     _md_completeness "$checks" "$groups"
 
     cat <<EOF
@@ -332,6 +339,26 @@ _md_groups_json() {
         printf ']}'
     done
     printf ']'
+}
+
+# The intrusion indicators, unscored, or else malware.clean with the limits of its
+# verdict (it is withheld beside any finding): the report's first section. Nothing
+# when the malware scan reached neither.
+_md_intrusion() {
+    echo "$1" | jq -r \
+        --argjson intr "$(intrusion_ids_json)" \
+        --arg heading "$(i18n 'report.intrusion')" \
+        --arg note "$(i18n 'report.intrusion_note')" \
+        "$_VPSSEC_JQ_DEFS$_REPORT_JQ_INTRUSION"'
+        [ .[] | select(intrusion($intr) or .id == "malware.clean") ] as $rows
+        | if ($rows | length) == 0 then empty
+          else "## \($heading)\n\n"
+            + (if any($rows[]; .status == "failed") then "\($note)\n\n" else "" end)
+            + ([ $rows[] | bucket as $b
+                 | "- \({high: "🔴", medium: "🟡", low: "🔵", passed: "🟢"}[$b]) **\(.title)**"
+                   + (if (.desc // "") != "" then ": \(.desc)" else "" end) ] | join("\n"))
+            + "\n\n---\n" end
+    '
 }
 
 # Checks from modules in no category — a module that crashed, a check that
@@ -544,6 +571,8 @@ report_print_details() {
     local header_width=$((col_width * 2 + 6))
     ((header_width > term_width - 4)) && header_width=$((term_width - 4))
 
+    _print_intrusion "$checks" "$header_width"
+
     # Which modules produced any check? One jq for the whole run,
     # instead of a `[.[] | select(.module == $m)] | length` per module
     # per category (21 spawns to answer a question one pass can answer).
@@ -616,6 +645,28 @@ report_print_details() {
     done
 
     echo ""
+}
+
+# The terminal's intrusion section, ahead of the categories as in the Markdown: each
+# indicator by its title, or malware.clean with the limits of its verdict.
+_print_intrusion() {
+    local checks="$1" width="$2" bucket title desc
+    local -a lines=()
+    while IFS=$'\t' read -r bucket title desc; do
+        case "$bucket" in
+            passed)
+                lines+=("  ${GREEN}✓${NC} ${title}")
+                [[ -z "$desc" ]] || lines+=("    ${DIM}${desc}${NC}") ;;
+            high)   lines+=("  ${RED}✗${NC} ${title}") ;;
+            medium) lines+=("  ${YELLOW}●${NC} ${title}") ;;
+            *)      lines+=("  ${BLUE}○${NC} ${title}") ;;
+        esac
+    done < <(echo "$checks" | jq -r --argjson intr "$(intrusion_ids_json)" \
+        "$_VPSSEC_JQ_DEFS$_REPORT_JQ_INTRUSION"'
+        .[] | select(intrusion($intr) or .id == "malware.clean") | [bucket, .title, .desc // ""] | @tsv')
+    (( ${#lines[@]} > 0 )) || return 0
+    _print_category_header "$(i18n 'report.intrusion')" "$width"
+    printf ' %s\n' "${lines[@]}"
 }
 
 # Checks from modules in no category — a module that crashed, a check that
@@ -725,12 +776,13 @@ report_generate_sarif() {
     local sarif
     sarif=$(printf '%s' "$checks" | jq -n \
         --argjson tmpl_fixes "$(fix_template_only_ids_json)" \
+        --argjson intr "$(intrusion_ids_json)" \
         --arg     version "${VPSSEC_VERSION:-}" \
         --arg     host    "$hostname" \
         --arg     family  "$distro_family" \
         --argjson guide   "$guide_supported" \
         --argjson failed_modules "$failed_modules_json" \
-        --arg     endtime "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
+        --arg     endtime "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$_REPORT_JQ_INTRUSION"'
         def level:
           if   . == "high"   then "error"
           elif . == "medium" then "warning"
@@ -768,6 +820,8 @@ report_generate_sarif() {
                             # not evidence that a fix resolves its finding.
                             + (if (($c.fix_id // "") != "") and ($tmpl_fixes | index($c.fix_id))
                                then { "fixType": "template_only" } else {} end)
+                            + (if ($intr | index($c.id)) != null
+                               then { "tags": ["intrusion-indicator"] } else {} end)
                           )
                         }]
                     end)
@@ -775,9 +829,9 @@ report_generate_sarif() {
                 )
               }
             },
+            # SARIF has no sections: intrusion indicators come first and carry a tag.
             "results": [
-              $checks[]
-              | select(.status == "failed")
+              ($checks | map(select(intrusion($intr))) + map(select(.status == "failed" and (intrusion($intr) | not))))[]
               | {
                   "ruleId":  .id,
                   "level":   (.severity | level),
@@ -791,7 +845,8 @@ report_generate_sarif() {
                   # A property bag, NOT a SARIF fix object: §3.55 requires a
                   # fix to carry non-empty artifactChanges, and a text
                   # suggestion has no file edit to describe.
-                  "properties": { "suggestion": (.suggestion // "") }
+                  "properties": ({ "suggestion": (.suggestion // "") }
+                    + (if intrusion($intr) then { "tags": ["intrusion-indicator"] } else {} end))
                 }
             ],
             # executionSuccessful is a FACT, not a constant: false whenever a

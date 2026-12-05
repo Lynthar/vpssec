@@ -58,6 +58,11 @@ run_case "network/rp_filter-forwarding-target-strict" 1 \
     '            expected="2|1"' \
     '            :'
 
+# Loose rp_filter judged weak again on a host that routes nothing: the fix rewrites 2 as 1.
+run_case "network/rp_filter-loose-weak" 1 \
+    '    "net.ipv4.conf.all.rp_filter:1|2:medium:Reverse path filtering"' \
+    '    "net.ipv4.conf.all.rp_filter:1:medium:Reverse path filtering"'
+
 run_case "dropin/backup-skipped" 1 \
     '    backup_file "$VPSSEC_SYSCTL_CONF" >/dev/null || return 1' \
     '    :'

@@ -356,12 +356,12 @@ _check_id_snapshot() {
 @test "a fix offered for an unscored finding is not applied unasked" {
     local -A allowed=(
         [backup.generate_templates]="writes templates for the operator to review"
+        [cloudflared.generate_config]="writes a template for the operator to review"
         [logging.enable_auditd]="starts an auditd the operator installed"
         [logging.setup_audit_rules]="writes only vpssec's own rules file"
         [ssh.set_login_grace_time]="an sshd drop-in setting; every login keeps working"
         [ssh.disable_x11_forwarding]="an sshd drop-in setting; every login keeps working"
-        [timezone.set_locale]="acts only where no locale is set"
-        [timezone.set_rtc_utc]="acts only where the RTC keeps local time"
+        [webapp.nginx_server_tokens]="hides only nginx's version; nginx -t first, then a graceful reload"
     )
     local -A safe=() scored=()
     local k id fix stray=""

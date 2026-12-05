@@ -1,0 +1,35 @@
+# Mutation cases: tests/test_ssh_client_alive.bats against modules/ssh.sh.
+# mutate-suite: modules/ssh.sh tests/test_ssh_client_alive.bats
+#
+# sshd's dead-session probe judged, and TCPKeepAlive stated in every record.
+
+# ClientAliveInterval 0: CountMax counts nothing then, so the probe being off is the finding.
+run_case "probe/state-ignored" 1 \
+    '    if ! _ssh_client_alive_on; then' \
+    '    if false; then'
+
+run_case "probe/never-on" 1 \
+    '    [[ "$v" =~ ^[0-9]+$ ]] && (( 10#$v > 0 ))' \
+    '    false'
+
+run_case "probe/interval-read-as-octal" 1 \
+    '    [[ "$v" =~ ^[0-9]+$ ]] && (( 10#$v > 0 ))' \
+    '    [[ "$v" =~ ^[0-9]+$ ]] && (( v > 0 ))'
+
+# With TCPKeepAlive off too, nothing reaps a dead session; the desc must say which.
+run_case "tcp/state-ignored" 1 \
+    '        [[ "${tcp,,}" == yes ]] || desc_key=ssh.client_alive_disabled_no_tcp_desc' \
+    '        :'
+
+run_case "tcp/read-from-wrong-key" 1 \
+    '    tcp=$(_ssh_get_config TCPKeepAlive yes)' \
+    '    tcp=$(_ssh_get_config TCPKeepalive no)'
+
+# CountMax 2 is the bar, inclusive.
+run_case "count/bar-raised" 1 \
+    "    elif _ssh_directive_test '<=' 2 \"\$count\"; then" \
+    "    elif _ssh_directive_test '<=' 3 \"\$count\"; then"
+
+run_case "count/high-recorded-passed" 1 \
+    '        check_emit "ssh.client_alive_high" low failed \' \
+    '        check_emit "ssh.client_alive_high" low passed \'

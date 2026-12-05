@@ -37,6 +37,55 @@ _findings() { jq -r '[.[] | "\(.id) \(.severity) \(if (.fix_id // "") == "" then
     [ "$(_findings)" = "ufw.disabled medium ufw.enable" ]
 }
 
+# ---------- what filters before the host: the cloud's own firewall ----------
+
+_desc() { jq -r '.[-1].desc' "$VPSSEC_STATE/checks.json"; }
+
+_CLOUD_UNKNOWN="Where a cloud firewall or security group already denies inbound traffic by default, a host firewall is defence in depth."
+
+@test "behind a cloud firewall that denies by default, no host firewall is low and names it" {
+    VPSSEC_DISTRO_FAMILY=debian
+    VPSSEC_CLOUD_PROVIDER=gcp
+    _vpssec_absent_command ufw
+    ufw_audit
+    [ "$(_findings)" = "ufw.not_installed low ufw.install" ]
+    [ "$(_desc)" = "No firewall runs on this host, and UFW (the Debian/Ubuntu front-end) is not installed. On this cloud inbound traffic reaches the host only where a Google Cloud VPC firewall rule allows it, and a new instance's rules open only a few ports such as SSH; while yours still do, a host firewall is defence in depth." ]
+}
+
+@test "each listed cloud lowers each of the three findings" {
+    VPSSEC_CLOUD_PROVIDER=oracle
+    _vpssec_stub ufw 0 "Status: inactive"
+    ufw_audit
+    [ "$(_findings)" = "ufw.disabled low ufw.enable" ]
+    [ "$(_desc)" = "UFW is installed but not enabled, and no other firewall runs on this host. On this cloud inbound traffic reaches the host only where the OCI security list or network security group allows it, and a new instance's rules open only a few ports such as SSH; while yours still do, a host firewall is defence in depth." ]
+
+    local p
+    _vpssec_absent_command ufw
+    VPSSEC_DISTRO_FAMILY=rhel
+    for p in aws azure gcp alibaba oracle; do
+        VPSSEC_CLOUD_PROVIDER=$p
+        state_init
+        ufw_audit
+        [ "$(_findings)" = "ufw.no_firewall low -" ] || { echo "$p: $(_findings)"; false; }
+        [[ "$(_desc)" == "No firewall runs on this host. On this cloud inbound traffic reaches the host only where the "*" allows it, "* ]] ||
+            [[ "$p" == gcp && "$(_desc)" == *" only where a Google Cloud VPC firewall rule allows it, "* ]]
+    done
+}
+
+@test "a cloud whose default group can admit everything, or one not told apart, stays medium" {
+    # Tencent's API-made CVM and Huawei's Sys-FullAccess: an allow-all group by default.
+    local p
+    VPSSEC_DISTRO_FAMILY=debian
+    _vpssec_absent_command ufw
+    for p in tencent huawei aws-or-compatible hetzner unknown; do
+        VPSSEC_CLOUD_PROVIDER=$p
+        state_init
+        ufw_audit
+        [ "$(_findings)" = "ufw.not_installed medium ufw.install" ] || { echo "$p: $(_findings)"; false; }
+        [ "$(_desc)" = "No firewall runs on this host, and UFW (the Debian/Ubuntu front-end) is not installed. $_CLOUD_UNKNOWN" ]
+    done
+}
+
 # ---------- what counts as a firewall: dropping what no rule admits ----------
 
 # The real fw_backend over stubbed tools: ufw installed but off, no firewalld, no nft, and iptables

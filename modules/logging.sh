@@ -170,12 +170,13 @@ _logging_get_failed_logins() {
         }' <<<"$out"
 }
 
-_logging_get_sudo_events() {
-    # One event per command sudo ran: its session opened/closed lines are not.
-    local out count
-    out=$(_logging_journal_24h _COMM=sudo) || return 1
-    count=$(grep -c 'COMMAND=' <<<"$out" 2>/dev/null) || count=0
-    echo "${count:-0}"
+# Does sshd take a password from anyone? The ssh module answers; when it cannot
+# load, or sshd cannot say, SSH counts as taking one.
+_logging_ssh_takes_password() {
+    if [[ "${VPSSEC_MODULE_LOADED[ssh]:-0}" != 1 ]]; then
+        module_load ssh || return 0
+    fi
+    ! _ssh_key_only
 }
 
 # --- Logging Audit ---
@@ -198,10 +199,6 @@ logging_audit() {
     # Check SSH logs
     print_item "$(i18n 'logging.check_ssh_logs')"
     _logging_audit_ssh_logs
-
-    # Check sudo logging
-    print_item "$(i18n 'logging.check_sudo_logs')"
-    _logging_audit_sudo_logs
 }
 
 _logging_audit_journald() {
@@ -317,41 +314,26 @@ _logging_audit_ssh_logs() {
     fi
     read -r failed_logins sources <<<"$counts"
 
-    if ((failed_logins > 100)); then
-        check_emit "logging.ssh_many_failures" low failed \
-            title="$(i18n 'logging.ssh_logs_warning')" \
-            desc="$(i18n 'logging.ssh_logs_warning_desc' "count=$failed_logins" "sources=$sources")"
-        print_severity "low" "$(i18n 'logging.ssh_logs_high' "count=$failed_logins" "sources=$sources")"
-    elif ((failed_logins > 20)); then
-        check_emit "logging.ssh_some_failures" low failed \
-            title="$(i18n 'logging.ssh_logs_moderate' "count=$failed_logins" "sources=$sources")" \
-            desc="$(i18n 'logging.ssh_logs_warning_desc' "count=$failed_logins" "sources=$sources")"
-        print_severity "low" "$(i18n 'logging.ssh_logs_moderate' "count=$failed_logins" "sources=$sources")"
-    else
-        check_emit "logging.ssh_logs_ok" low passed \
-            title="$(i18n 'logging.ssh_logs_normal' "count=$failed_logins")"
-        print_ok "$(i18n 'logging.ssh_logs_normal' "count=$failed_logins")"
-    fi
-}
-
-_logging_audit_sudo_logs() {
-    # Unreadable journal: the ssh-logs check right above this already
-    # reported it (logging.journal_unreadable); repeating the finding per
-    # consumer would be noise. Just skip the sudo claim we cannot make.
-    local sudo_events
-    if ! sudo_events=$(_logging_get_sudo_events); then
+    # A count, never a verdict: rejected logins are a finding only where sshd
+    # takes a password they could guess; elsewhere they are context.
+    local title desc=""
+    title=$(i18n 'logging.ssh_failures_24h' "count=$failed_logins" "sources=$sources")
+    if ((failed_logins > 20)) && _logging_ssh_takes_password; then
+        desc=$(i18n 'logging.ssh_failures_password_desc')
+        if ((failed_logins > 100)); then
+            check_emit "logging.ssh_many_failures" low failed \
+                title="$title" desc="$desc"
+        else
+            check_emit "logging.ssh_some_failures" low failed \
+                title="$title" desc="$desc"
+        fi
+        print_severity "low" "$title"
         return 0
     fi
-
-    # Just informational - sudo logging should be working
-    if ((sudo_events > 0)); then
-        check_emit "logging.sudo_logging_ok" low passed \
-            title="$(i18n 'logging.sudo_logs_active' "count=$sudo_events")"
-        print_ok "$(i18n 'logging.sudo_logs_active' "count=$sudo_events")"
-    else
-        check_emit "logging.sudo_no_events" low passed
-        print_ok "$(i18n 'logging.sudo_no_events')"
-    fi
+    ((failed_logins > 20)) && desc=$(i18n 'logging.ssh_failures_keyonly_desc')
+    check_emit "logging.ssh_logs_ok" low passed \
+        title="$title" desc="$desc"
+    print_ok "$title"
 }
 
 # --- Logging Fix Functions ---

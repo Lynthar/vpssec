@@ -280,7 +280,6 @@ _sysctl_table() {
     source "$(_vpssec_repo_root)/modules/fail2ban.sh"
     _f2b_ssh_jail_enabled() { return 0; }
     _f2b_ssh_jail_bans() { return 0; }
-    _f2b_has_custom_config() { return 0; }
     _f2b_get_maxretry() { echo 3; }
     _f2b_ssh_jail_configured
 
@@ -288,10 +287,6 @@ _sysctl_table() {
     _vpssec_refute _f2b_ssh_jail_configured
 
     _f2b_get_maxretry() { echo 3; }
-    _f2b_has_custom_config() { return 1; }
-    _vpssec_refute _f2b_ssh_jail_configured
-
-    _f2b_has_custom_config() { return 0; }
     _f2b_ssh_jail_bans() { return 1; }
     _vpssec_refute _f2b_ssh_jail_configured
 }
@@ -489,7 +484,7 @@ SH
     _ssh_algorithms_ok
 }
 
-# ---- ufw.set_default_deny / timezone.set_timezone ----------------------------
+# ---- ufw.set_default_deny ----------------------------------------------------
 
 @test "ufw: only a deny or reject incoming policy passes" {
     source "$(_vpssec_repo_root)/modules/ufw.sh"
@@ -497,12 +492,4 @@ SH
     _ufw_default_deny REJECT
     _vpssec_refute _ufw_default_deny allow
     _vpssec_refute _ufw_default_deny ""
-}
-
-@test "timezone: set_timezone is done once any timezone is configured" {
-    source "$(_vpssec_repo_root)/modules/timezone.sh"
-    _timezone_current() { echo "|"; }
-    _vpssec_refute _timezone_configured
-    _timezone_current() { echo "Asia/Shanghai|timedatectl"; }
-    _timezone_configured
 }

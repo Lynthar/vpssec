@@ -87,20 +87,20 @@ no); `--yes` and `--json-only` always write them.
 
 ## What it checks
 
-`vpssec audit` runs 371 checks across 21 modules:
+`vpssec audit` runs 331 checks across 21 modules:
 
 | Area | Checks | What it covers |
 |---|---|---|
-| System and kernel | 87 | `sysctl` network and memory settings and whether they survive a reboot, mount options, world-writable and SUID files, unattended upgrades, time sync, cron and `at` access |
-| SSH and accounts | 75 | sshd config end to end, key vs password auth, root login, empty passwords, sudo rules, stale accounts, password aging |
+| System and kernel | 80 | `sysctl` network and memory settings and whether they survive a reboot, mount options, world-writable and SUID files, unattended upgrades, time sync, cron and `at` access |
+| SSH and accounts | 59 | sshd config end to end, key vs password auth, root login, empty passwords, sudo rules, stale accounts |
 | Containers and web apps | 61 | Docker daemon exposure, privileged and `--net=host` containers, socket permissions, nginx TLS and headers, exposed admin paths |
-| Detection and logging | 55 | fail2ban jails, rootkit and suspicious-binary scans, journald retention, log permissions, whether anything would actually alert you |
-| Network and firewall | 50 | UFW rules and default policy, listening sockets vs what you meant to expose, nginx reverse-proxy exposure, cloudflared tunnels |
-| Baseline and ops | 43 | drift from the last run, cloud-init and provider metadata exposure, backup presence, dependency preflight |
+| Detection and logging | 50 | fail2ban jails, rootkit and suspicious-binary scans (listed first in every report, never scored), journald retention, log permissions, whether anything would actually alert you |
+| Network and firewall | 43 | UFW rules and default policy, listening sockets vs what you meant to expose, nginx reverse-proxy exposure, cloudflared tunnels |
+| Baseline and ops | 38 | drift from the last run, cloud-init and provider metadata exposure, backup presence, dependency preflight |
 
-**vpssec can apply 49 fixes**, graded by how much impact they can have: 23
+**vpssec can apply 46 fixes**, graded by how much impact they can have: 20
 apply straight away, 21 ask before applying, and 5 require you to type a
-confirmation. Another 73 kinds of finding come with advice only, for you to act
+confirmation. Another 68 kinds of finding come with advice only, for you to act
 on by hand.
 
 ## Configuration
@@ -161,7 +161,6 @@ These are the only connections vpssec and its two entry scripts make on their ow
 |---|---|---|
 | `audit` | `www.google.com`, then `www.baidu.com` if that fails | reachability probe, 5 s |
 | `audit` | `169.254.169.254` · `100.100.100.200` (Alibaba) · `metadata.tencentyun.com` (Tencent) · `169.254.42.42` (Scaleway) | instance metadata: which cloud this is, whether IMDS is exposed, and user-data, read to scan for secrets and never stored or printed; 1–2 s |
-| `audit`, with cloudflared installed | Cloudflare's API, through `cloudflared tunnel list` | listing tunnels, 8 s |
 | `status` | `api.github.com` | newer-release check, 5 s; never during `audit` or `guide` |
 | `guide`, for a fix that installs or upgrades packages | the package sources this host already uses | only for fixes you select |
 | the alert scripts `guide` writes, once you set them up | the webhook or mail setup you configure | delivering your alerts; vpssec itself never sends one |

@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 # The preflight checks a host emits, pinned as a whole set: id, status and severity
-# of every preflight.* check one audit records. The listeners are real `ss -tlnp`
-# output (Debian 12, sshd on 22); the network answers and every optional tool is there.
+# of every preflight.* check one audit records. The network answers and every
+# optional tool is there.
 
 load helpers.bash
 
@@ -16,11 +16,6 @@ setup() {
     _vpssec_stub whiptail 0
     _vpssec_stub lsof 0
     _vpssec_stub systemd-detect-virt 0 kvm
-    export VPSSEC_TEST_SS="$(_vpssec_repo_root)/tests/fixtures/ss-tlnp-sshd-debian12.txt"
-    _vpssec_stub_script ss <<'SH'
-[[ "$*" == -tlnp ]] && cat "$VPSSEC_TEST_SS"
-exit 0
-SH
 }
 
 # The release /etc/os-release names: ID, VERSION_ID, VERSION_CODENAME. Its path is
@@ -39,18 +34,14 @@ _audit() { if "$@"; then :; fi; }
     _os_release debian 10 buster
     _audit preflight_audit
     [ "$(_vpssec_emitted preflight.)" = "$(printf '%s\n' \
-        'preflight.deps_ok passed low' \
         'preflight.network_ok passed low' \
-        'preflight.os_unsupported failed low' \
-        'preflight.ports_ok passed low')" ]
+        'preflight.os_unsupported failed low')" ]
 }
 
-@test "Debian 13: the OS is supported and the listening ports are counted as a pass" {
+@test "Debian 13: the OS is supported" {
     _os_release debian 13 trixie
     _audit preflight_audit
     [ "$(_vpssec_emitted preflight.)" = "$(printf '%s\n' \
-        'preflight.deps_ok passed low' \
         'preflight.network_ok passed low' \
-        'preflight.os_supported passed low' \
-        'preflight.ports_ok passed low')" ]
+        'preflight.os_supported passed low')" ]
 }

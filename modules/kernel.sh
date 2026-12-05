@@ -63,8 +63,10 @@ declare -ga KERNEL_SECURITY_PARAMS=(
     "net.ipv4.conf.default.accept_source_route:0:medium:Source routing acceptance (default)"
     "net.ipv4.conf.all.log_martians:1:low:Log suspicious packets"
     "net.ipv4.conf.default.log_martians:1:low:Log suspicious packets (default)"
-    "net.ipv4.conf.all.rp_filter:1:medium:Reverse path filtering"
-    "net.ipv4.conf.default.rp_filter:1:medium:Reverse path filtering (default)"
+    # Loose (2) passes as strict (1) does and only 0 is weak; a fix raises a 0 to
+    # 1, or to 2 on a forwarding host (_kernel_param_scan).
+    "net.ipv4.conf.all.rp_filter:1|2:medium:Reverse path filtering"
+    "net.ipv4.conf.default.rp_filter:1|2:medium:Reverse path filtering (default)"
     "net.ipv4.icmp_echo_ignore_broadcasts:1:low:Ignore ICMP broadcast"
     "net.ipv4.icmp_ignore_bogus_error_responses:1:low:Ignore bogus ICMP errors"
     "net.ipv4.tcp_syncookies:1:high:SYN flood protection"
@@ -782,12 +784,10 @@ _kernel_param_scan() {
             continue
         fi
 
-        # On a forwarding host rp_filter=2 (loose) is correct — strict mode
-        # drops the asymmetric-return packets those workloads produce. 0 is
-        # still flagged (it permits spoofed sources), and a fix writes 2, not 1.
+        # On a forwarding host a fix raising rp_filter=0 writes 2 (loose), not 1:
+        # strict mode drops the asymmetric-return packets those workloads produce.
         if [[ "$param" =~ ^net\.ipv4\.conf\.(all|default)\.rp_filter$ ]] \
            && _kernel_ip_forward_needed; then
-            [[ "$(_kernel_get_sysctl "$param" 2>/dev/null)" == "2" ]] && continue
             expected="2|1"
         fi
 

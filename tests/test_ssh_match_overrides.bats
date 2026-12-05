@@ -78,10 +78,10 @@ _finding() {
 
 @test "the same override seen twice is listed once" {
     printf 'Include %s/ssh/a.conf %s/ssh/a.conf\n' "$etc" "$etc" > "$SSH_CONFIG"
-    printf 'Match User bob\n    AllowTcpForwarding yes\n' > "$etc/ssh/a.conf"
+    printf 'Match User bob\n    GatewayPorts yes\n' > "$etc/ssh/a.conf"
 
     run _ssh_match_overrides
-    [ "$(grep -c 'AllowTcpForwarding' <<< "$output")" -eq 1 ]
+    [ "$(grep -c 'GatewayPorts' <<< "$output")" -eq 1 ]
 }
 
 @test "the finding never moves the score" {

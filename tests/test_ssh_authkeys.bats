@@ -261,3 +261,26 @@ SH
     [ -z "$(_finding ssh.admin_no_key)" ]
     [ -n "$(_finding ssh.admin_user_exists)" ]
 }
+
+@test "authkeys audit: root's key file is judged though root is no admin" {
+    printf 'root:x:0:0::%s:/bin/bash\n' "$HOMES/root" >> "$VPSSEC_TEST_PASSWD"
+    install -d -m 755 "$HOMES/root" "$HOMES/root/.ssh"
+    _key root
+    chmod 666 "$HOMES/root/.ssh/authorized_keys"
+
+    _ssh_audit_admin_user
+    [ -n "$(_finding ssh.no_admin_user)" ]
+    [[ "$(_finding ssh.authkeys_permissions)" == *"$HOMES/root/.ssh/authorized_keys"* ]]
+}
+
+@test "authkeys audit: an account that can log in is judged though it is no admin" {
+    _account alice
+    _account carol
+    _key alice
+    _key carol
+    chmod 666 "$HOMES/carol/.ssh/authorized_keys"
+    _TEST_ADMINS="alice"
+
+    _ssh_audit_admin_user
+    [[ "$(_finding ssh.authkeys_permissions)" == *"$HOMES/carol/.ssh/authorized_keys (mode 666"* ]]
+}

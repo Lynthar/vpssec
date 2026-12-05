@@ -89,20 +89,6 @@ _cloudflared_token_managed() {
     [[ "$units"$'\n'"$procs" =~ (--token|TUNNEL_TOKEN) ]]
 }
 
-# Echoes "<id> <name>" for each tunnel; non-zero exit signals enumeration
-# failure (e.g. cloudflared can't find cert.pem) — distinct from a valid
-# query that returned zero tunnels.
-_cloudflared_get_tunnels() {
-    local out
-    # Wrap in `timeout`: `cloudflared tunnel list` is a Cloudflare API call and
-    # will hang on a black-holed network — the read-only audit must never stall.
-    # (The IMDS probes in cloud.sh are bounded the same way.)
-    if ! out=$(timeout 8 cloudflared tunnel list 2>/dev/null); then
-        return 1
-    fi
-    echo "$out" | tail -n +2 | awk '{print $1, $2}'
-}
-
 _cloudflared_tunnel_running() {
     pgrep -f "cloudflared.*tunnel" &>/dev/null
 }
@@ -162,10 +148,6 @@ cloudflared_audit() {
     # Check configuration
     print_item "$(i18n 'cloudflared.check_config')"
     _cloudflared_audit_config
-
-    # Check tunnel status
-    print_item "$(i18n 'cloudflared.check_tunnels')"
-    _cloudflared_audit_tunnels
 }
 
 _cloudflared_audit_service() {
@@ -226,30 +208,6 @@ _cloudflared_audit_config() {
     else
         check_emit "cloudflared.config_ok" low passed
         print_ok "$(i18n 'cloudflared.config_ok')"
-    fi
-}
-
-_cloudflared_audit_tunnels() {
-    local tunnels rc
-    tunnels=$(_cloudflared_get_tunnels)
-    rc=$?
-
-    if [[ $rc -ne 0 ]]; then
-        # Enumeration failed (typically: no ~/.cloudflared/cert.pem, so no API
-        # auth). A query that did not answer is not a pass: failed, unscored.
-        check_emit "cloudflared.tunnel_list_unavailable" info failed \
-            desc="$(i18n 'cloudflared.tunnel_list_unavailable_desc')"
-        print_msg "$(i18n 'cloudflared.tunnel_list_unavailable')"
-    elif [[ -n "$tunnels" ]]; then
-        local tunnel_count=$(echo "$tunnels" | wc -l)
-        check_emit "cloudflared.tunnels_configured" low passed \
-            title="$(i18n 'cloudflared.tunnels_count' "count=$tunnel_count")"
-        print_ok "$(i18n 'cloudflared.tunnels_count' "count=$tunnel_count")"
-    else
-        check_emit "cloudflared.no_tunnels" low failed \
-            desc="$(i18n 'cloudflared.no_tunnels_desc')" \
-            suggestion="$(i18n 'cloudflared.fix_create_tunnel')"
-        print_severity "low" "$(i18n 'cloudflared.no_tunnels')"
     fi
 }
 

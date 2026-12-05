@@ -123,7 +123,7 @@ _schedule_check() {
     printf '%s\n' '30 2 * * * root /usr/bin/rsnapshot daily' > "$etc/cron.d/rsnapshot"
     backup_audit >/dev/null
     [ "$(jq -r '[.[] | "\(.id) \(.status)"] | join(",")' "$VPSSEC_STATE/checks.json")" \
-        = "backup.tools_installed passed,backup.scheduled passed,backup.critical_paths passed" ]
+        = "backup.tools_installed passed,backup.scheduled passed" ]
 }
 
 @test "no recognised tool: the report names the tools it looked for" {

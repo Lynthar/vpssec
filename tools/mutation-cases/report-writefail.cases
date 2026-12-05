@@ -45,8 +45,8 @@ run_case "report/scope-always-all" 1 \
 
 # Drop the suggestion from the SARIF result property bag.
 run_case "sarif/suggestion-dropped" 1 \
-    '                  "properties": { "suggestion": (.suggestion // "") }' \
-    '                  "properties": {}'
+    '                  "properties": ({ "suggestion": (.suggestion // "") }' \
+    '                  "properties": ({}'
 
 # The reminder to review a report before sharing it, in the terminal after a
 # save and under the Markdown title.

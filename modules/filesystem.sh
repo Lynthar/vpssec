@@ -662,10 +662,11 @@ _fs_find_caps_files() {
 _fs_find_suspicious_cron() {
     local suspicious=()
 
-    # Suspicious patterns in cron entries
+    # Suspicious patterns in cron entries, one per technique: two that overlap count
+    # a line twice. A finding names the file and the pattern, never the entry: cron
+    # lines carry tokens, and reports are shared.
     local patterns=(
-        "curl.*\\|.*sh"
-        "wget.*\\|.*sh"
+        "(curl|wget|fetch|http_proxy).*\\|.*sh"
         "base64.*-d"
         "/dev/tcp/"
         "nc\\s+-e"

@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 # The cloudflared checks a host emits, pinned as whole sets: id, status and severity
 # of every cloudflared.* check one audit records. Each tunnel runs from a token, as
-# `cloudflared service install <token>` sets it up, with no cert.pem to list tunnels.
+# `cloudflared service install <token>` sets it up.
 
 load helpers.bash
 
@@ -14,7 +14,6 @@ setup() {
     CLOUDFLARED_CONFIG_DIRS=("$BATS_TEST_TMPDIR/etc-cloudflared")
     # No account has a home holding ~/.cloudflared.
     _vpssec_stub getent 0
-    # Without cert.pem, `tunnel list` cannot ask the API.
     _vpssec_stub cloudflared 1
     export VPSSEC_TEST_PROCS="$BATS_TEST_TMPDIR/procs" VPSSEC_TEST_UNIT=none
     : > "$VPSSEC_TEST_PROCS"
@@ -66,8 +65,7 @@ _audit() { if "$@"; then :; fi; }
     _audit cloudflared_audit
     [ "$(_vpssec_emitted cloudflared.)" = "$(printf '%s\n' \
         'cloudflared.config_remote failed info' \
-        'cloudflared.service_active passed low' \
-        'cloudflared.tunnel_list_unavailable failed info')" ]
+        'cloudflared.service_active passed low')" ]
 }
 
 @test "no unit, a tunnel started by hand: the tunnel is running" {
@@ -75,7 +73,6 @@ _audit() { if "$@"; then :; fi; }
     _audit cloudflared_audit
     [ "$(_vpssec_emitted cloudflared.)" = "$(printf '%s\n' \
         'cloudflared.config_remote failed info' \
-        'cloudflared.tunnel_list_unavailable failed info' \
         'cloudflared.tunnel_running passed low')" ]
 }
 
@@ -84,6 +81,5 @@ _audit() { if "$@"; then :; fi; }
     _audit cloudflared_audit
     [ "$(_vpssec_emitted cloudflared.)" = "$(printf '%s\n' \
         'cloudflared.config_remote failed info' \
-        'cloudflared.service_inactive failed low' \
-        'cloudflared.tunnel_list_unavailable failed info')" ]
+        'cloudflared.service_inactive failed low')" ]
 }

@@ -116,7 +116,7 @@ _expect() {
         'docker.some_root_containers failed low')" ]
 }
 
-@test "docker: a container run with --privileged is a medium failure" {
+@test "docker: a container run with --privileged is a high failure" {
     _ctr 7b8c9d0e1f2a app 325675 '.HostConfig.Privileged = true'
     _audit
     [ "$(_vpssec_emitted docker.)" = "$(_expect \
@@ -126,7 +126,7 @@ _expect() {
         'docker.no_extra_caps passed low' \
         'docker.no_host_network passed low' \
         'docker.no_seccomp_unconfined passed low' \
-        'docker.privileged_containers failed medium' \
+        'docker.privileged_containers failed high' \
         'docker.some_root_containers failed low')" ]
 }
 
@@ -143,6 +143,8 @@ _expect() {
         'docker.no_privileged passed low' \
         'docker.no_seccomp_unconfined passed low' \
         'docker.some_root_containers failed low')" ]
+    [[ "$(jq -r '.[] | select(.id == "docker.host_network_used") | .desc' "$STATE_CHECKS_FILE")" == \
+        *"reach the services the host binds only to 127.0.0.1"* ]]
 }
 
 @test "docker: a container started without a memory limit is a low failure" {
@@ -157,4 +159,38 @@ _expect() {
         'docker.no_seccomp_unconfined passed low' \
         'docker.some_root_containers failed low' \
         'docker.unlimited_memory failed low')" ]
+}
+
+# The checks every container here passes, and the root one it fails, on the defaults above.
+_CONTAINERS_CLEAN=(
+    'docker.memory_limits_set passed low'
+    'docker.no_env_secrets passed low'
+    'docker.no_exposed_ports passed low'
+    'docker.no_extra_caps passed low'
+    'docker.no_host_network passed low'
+    'docker.no_privileged passed low'
+    'docker.no_seccomp_unconfined passed low'
+    'docker.some_root_containers failed low'
+)
+
+@test "docker: no-new-privileges set by every running container passes without the daemon's default" {
+    # compose's security_opt, in each spelling dockerd accepts.
+    _ctr 4f1a2b3c5d6e proxy 325596 '.HostConfig.SecurityOpt = ["no-new-privileges:true"]'
+    _ctr 7b8c9d0e1f2a app 325675 '.HostConfig.SecurityOpt = ["label=disable", "no-new-privileges=1"]'
+    _ctr a1b2c3d4e5f6 redis 325509 '.HostConfig.SecurityOpt = ["no-new-privileges"]'
+    _audit
+    [ "$(_vpssec_emitted docker.)" = "$(printf '%s\n' "${_CONTAINERS_CLEAN[@]}" \
+        'docker.daemon_secure passed low' \
+        'docker.default_bridge_icc_unused failed low' \
+        'docker.userns_not_enabled failed low' | LC_ALL=C sort)" ]
+}
+
+@test "docker: a running container without no-new-privileges keeps the finding, and is named" {
+    # The last occurrence wins in dockerd, so redis turned it back off.
+    _ctr 4f1a2b3c5d6e proxy 325596 '.HostConfig.SecurityOpt = ["no-new-privileges:true"]'
+    _ctr a1b2c3d4e5f6 redis 325509 '.HostConfig.SecurityOpt = ["no-new-privileges", "no-new-privileges=false"]'
+    _audit
+    [ "$(_vpssec_emitted docker.)" = "$(_expect "${_CONTAINERS_CLEAN[@]}")" ]
+    [ "$(jq -r '.[] | select(.id == "docker.no_new_privileges_disabled") | .desc' "$STATE_CHECKS_FILE")" = \
+        "Not the daemon's default, and these running containers do not set it in their own security_opt: app, redis" ]
 }

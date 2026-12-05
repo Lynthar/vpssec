@@ -15,13 +15,3 @@ run_case "emit-preflight/os-support-inverted" 1 \
 run_case "emit-preflight/os-supported-graded-info" 1 \
     '        check_emit "preflight.os_supported" low passed \' \
     '        check_emit "preflight.os_supported" info passed \'
-
-# The listening-port count graded info.
-run_case "emit-preflight/ports-ok-graded-info" 1 \
-    '    check_emit "preflight.ports_ok" low passed \' \
-    '    check_emit "preflight.ports_ok" info passed \'
-
-# The listening-port count recorded as a failure.
-run_case "emit-preflight/ports-ok-failed" 1 \
-    '    check_emit "preflight.ports_ok" low passed \' \
-    '    check_emit "preflight.ports_ok" low failed \'

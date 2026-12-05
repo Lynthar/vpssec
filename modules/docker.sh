@@ -297,6 +297,29 @@ _docker_check_no_new_privileges() {
     _docker_configured_setting no-new-privileges true
 }
 
+# Running containers that do not set no-new-privileges in their own security_opt, a name a
+# line. dockerd reads them in order, the last one winning: a bare no-new-privileges is true,
+# else a Go bool after = or the deprecated : (moby daemon/daemon_unix.go, parseSecurityOpt).
+_docker_nnp_unset_containers() {
+    local c name
+    for c in $(_docker ps -q 2>/dev/null); do
+        _docker inspect "$c" 2>/dev/null | jq -e '[.[0].HostConfig.SecurityOpt // [] | .[]
+            | select(test("^no-new-privileges([=:]|$)"))
+            | if . == "no-new-privileges" then "true" else sub("^no-new-privileges[=:]"; "") end]
+            | last // "" | IN("1", "t", "T", "TRUE", "true", "True")' &>/dev/null && continue
+        name=$(_docker inspect "$c" --format '{{.Name}}' 2>/dev/null | tr -d '/')
+        printf '%s\n' "$name"
+    done
+}
+
+# Pass condition of the no-new-privileges check: the daemon's default, or set by every running
+# container itself. With none running the daemon alone decides: no container vouches for it.
+_docker_nnp_in_effect() {
+    _docker_check_no_new_privileges && return 0
+    [[ -n "$(_docker ps -q 2>/dev/null)" ]] || return 1
+    [[ -z "$(_docker_nnp_unset_containers)" ]] && ! _docker_query_failed
+}
+
 # ----- Network isolation / secrets / resources (CIS additions) -----------------
 
 # Containers with --network=host, which share the host's network namespace:
@@ -486,11 +509,11 @@ _docker_audit_privileged() {
 
     if ((count > 0)); then
         local container_list=$(echo "$containers" | tr '\n' ' ')
-        check_emit "docker.privileged_containers" medium failed \
+        check_emit "docker.privileged_containers" high failed \
             title="$(i18n 'docker.privileged_containers' "count=$count")" \
             desc="$(i18n 'docker.privileged_containers_desc' "list=$container_list")" \
             suggestion="$(i18n 'docker.privileged_containers_suggestion')"
-        print_severity "medium" "$(i18n 'docker.privileged_containers' "count=$count"): $container_list"
+        print_severity "high" "$(i18n 'docker.privileged_containers' "count=$count"): $container_list"
     elif ! _docker_query_failed; then
         check_emit "docker.no_privileged" low passed
         print_ok "$(i18n 'docker.no_privileged')"
@@ -546,8 +569,9 @@ _docker_audit_daemon_settings() {
     # does not use: there the suggestion names its own file and command instead.
     _docker_is_snap && snap=1
 
-    local nnp_on=1
-    _docker_check_no_new_privileges || nnp_on=0
+    local nnp_on=1 unset="" desc
+    _docker_nnp_in_effect || nnp_on=0
+    (( nnp_on )) || unset=$(_docker_nnp_unset_containers)
     # The configuration stands in for a daemon too old to say, never for one that
     # failed to answer: docker.query_incomplete covers what went unread.
     _docker_query_failed && return
@@ -555,8 +579,10 @@ _docker_audit_daemon_settings() {
     # Check no-new-privileges
     if (( ! nnp_on )); then
         ((snap)) || fix_id="docker.enable_no_new_privileges"
+        desc=$(i18n 'docker.no_new_privileges_disabled_desc')
+        [[ -n "$unset" ]] && desc=$(i18n 'docker.no_new_privileges_unset_desc' "list=${unset//$'\n'/, }")
         check_emit "docker.no_new_privileges_disabled" low failed \
-            desc="$(i18n 'docker.no_new_privileges_disabled_desc')" \
+            desc="$desc" \
             suggestion="$(i18n 'docker.no_new_privileges_disabled_suggestion' "${where[@]}")" \
             fix="$fix_id"
         print_severity "low" "$(i18n 'docker.no_new_privileges_disabled')"

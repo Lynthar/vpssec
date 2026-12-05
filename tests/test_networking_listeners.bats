@@ -161,14 +161,16 @@ SH
     local desc; desc=$(_desc_of networking.exposed_dangerous_ports)
     [[ "$desc" == *"tcp/6379@172.31.5.10 (redis-server)"*"172.31.5.10"*"NAT"* ]]
     [[ "$(_desc_of networking.public_listeners_present)" == *"tcp/8080@172.31.5.10 (java)"*"NAT"* ]]
+    # Public there, so not listed a second time as private.
+    [[ "$(_desc_of networking.public_listeners_present)" != *"$_PRIVATE"* ]]
 }
 
-@test "listeners: on a tier1 cloud with no route to ask, private addresses stay private" {
+@test "listeners: on a tier1 cloud with no route to ask, a private address is listed, not public" {
     VPSSEC_CLOUD_TIER=tier1
     _vpssec_stub ip 2
     _ss_says 'tcp   LISTEN 0      511      172.31.5.10:6379       0.0.0.0:*    users:(("redis-server",pid=811,fd=6))'
     _net_audit_listeners
-    [ "$(_net_findings)" = "networking.listeners_ok: " ]
+    [ "$(_net_findings)" = "networking.public_listeners_present: $_PRIVATE tcp/6379@172.31.5.10 (redis-server)" ]
 }
 
 @test "listeners: the NAT note is left out when no listed service is bound there" {
@@ -179,18 +181,60 @@ SH
     [[ "$(_desc_of networking.exposed_dangerous_ports)" != *"NAT"* ]]
 }
 
-@test "listeners: other private addresses, or a cloud that does not NAT, stay private" {
+@test "listeners: other private addresses, or a cloud that does not NAT, are listed, not public" {
     VPSSEC_CLOUD_TIER=tier1
     _default_route_from 172.31.5.10
     _ss_says 'tcp   LISTEN 0      511       172.17.0.1:6379       0.0.0.0:*    users:(("redis-server",pid=811,fd=6))'
     _net_audit_listeners
-    [ "$(_net_findings)" = "networking.listeners_ok: " ]
+    [ "$(_net_findings)" = "networking.public_listeners_present: $_PRIVATE tcp/6379@172.17.0.1 (redis-server)" ]
 
     state_init
     : > "$VPSSEC_STUB_LOG"
     VPSSEC_CLOUD_TIER=tier2
     _ss_says 'tcp   LISTEN 0      511      172.31.5.10:6379       0.0.0.0:*    users:(("redis-server",pid=811,fd=6))'
     _net_audit_listeners
-    [ "$(_net_findings)" = "networking.listeners_ok: " ]
+    [ "$(_net_findings)" = "networking.public_listeners_present: $_PRIVATE tcp/6379@172.31.5.10 (redis-server)" ]
     _vpssec_refute _vpssec_stub_called ip
+}
+
+# ---- the unscored inventory: DNS, and every private network ---------------------------
+
+_PUBLIC="Listening on a wildcard or public address (whether the host firewall lets it through is not checked here):"
+_PRIVATE="Listening on a private address, reachable from that network, and from the internet too where a cloud maps a public address to it:"
+
+@test "listeners: a resolver on 53 is listed like any other service, and the pass names no DNS" {
+    # AdGuard Home on every address: an open resolver is DNS amplification's raw material.
+    _ss_says \
+        'udp   UNCONN 0      0                  *:53               *:*    users:(("AdGuardHome",pid=640,fd=9))' \
+        'tcp   LISTEN 0      4096               *:53               *:*    users:(("AdGuardHome",pid=640,fd=10))'
+    _net_audit_listeners
+    [ "$(_net_findings)" = "networking.public_listeners_present: $_PUBLIC udp/53 (AdGuardHome) tcp/53 (AdGuardHome)" ]
+
+    state_init
+    _ss_says 'tcp   LISTEN 0      511          0.0.0.0:443        0.0.0.0:*    users:(("nginx",pid=641,fd=6))'
+    _net_audit_listeners
+    [ "$(jq -r '.[0].title' "$VPSSEC_STATE/checks.json")" = "Public listeners match expected services (SSH/HTTP/HTTPS)" ]
+}
+
+@test "listeners: private networks are listed after the public ones, dangerous ports unscored there" {
+    _ss_says \
+        'tcp   LISTEN 0      4096         0.0.0.0:8443       0.0.0.0:*    users:(("sing-box",pid=700,fd=7))' \
+        'tcp   LISTEN 0      511         10.8.0.1:5432       0.0.0.0:*    users:(("postgres",pid=900,fd=5))' \
+        'tcp   LISTEN 0      511    100.101.102.7:3000       0.0.0.0:*    users:(("grafana",pid=901,fd=8))' \
+        'tcp   LISTEN 0      511  [fd7a:115c::5]:9100          [::]:*    users:(("node_exporter",pid=902,fd=3))' \
+        'tcp   LISTEN 0      511    192.168.1.5:443        0.0.0.0:*    users:(("nginx",pid=641,fd=6))'
+    _net_audit_listeners
+    [ "$(_net_findings)" = "networking.public_listeners_present: $_PUBLIC tcp/8443 (sing-box) $_PRIVATE tcp/5432@10.8.0.1 (postgres) tcp/3000@100.101.102.7 (grafana) tcp/9100@fd7a:115c::5 (node_exporter)" ]
+    [ "$(jq -r '.[0].title' "$VPSSEC_STATE/checks.json")" = "4 service(s) listening beyond loopback besides SSH/HTTP/HTTPS" ]
+    [ "${CHECK_SCORE_CATEGORY[networking.public_listeners_present]}" = info ]
+}
+
+@test "listeners: link-local, loopback and an fc:: that is no ULA are no private network" {
+    _ss_says \
+        'tcp   LISTEN 0      511      169.254.1.1:8080       0.0.0.0:*    users:(("app",pid=900,fd=5))' \
+        'tcp   LISTEN 0      511   [fe80::1%eth0]:8080          [::]:*    users:(("app",pid=900,fd=6))' \
+        'tcp   LISTEN 0      511        127.0.0.53:53        0.0.0.0:*    users:(("systemd-resolve",pid=500,fd=14))' \
+        'tcp   LISTEN 0      511       [fc::1]:8081          [::]:*    users:(("app",pid=900,fd=7))'
+    _net_audit_listeners
+    [ "$(_net_findings)" = "networking.listeners_ok: " ]
 }

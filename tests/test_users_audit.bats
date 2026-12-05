@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 # users_audit end to end on fixture account databases: the sudo findings read
-# sudoers as sudo does, and the shell, home, faillog and pwquality findings
-# report what the distribution really ships rather than a Debian-shaped guess.
+# sudoers as sudo does, and the shell and home findings report what the
+# distribution really ships rather than a Debian-shaped guess.
 
 load helpers.bash
 
@@ -15,10 +15,6 @@ setup() {
 
     local d="$BATS_TEST_TMPDIR"
     USERS_SHADOW_FILE="$d/shadow"; : > "$USERS_SHADOW_FILE"
-    USERS_LOGIN_DEFS="$d/login.defs"; : > "$USERS_LOGIN_DEFS"
-    USERS_PWQUALITY_CONF="$d/pwquality.conf"
-    USERS_SHELL_STARTUP=("$d/profile" "$d/bash.bashrc")
-    USERS_PROFILE_D="$d/profile.d"; mkdir -p "$USERS_PROFILE_D"
     SUDOERS_FILE="$d/sudoers"
     printf 'root ALL=(ALL:ALL) ALL\n' > "$SUDOERS_FILE"
 
@@ -204,94 +200,6 @@ _nopasswd() {
     [ "$(_desc users.unusual_home)" = "odd:/" ]
 }
 
-# ---- bash history ----------------------------------------------------------------
-
-@test "users audit: HISTTIMEFORMAT exported from a profile.d script timestamps everyone" {
-    printf '# history\nexport HISTTIMEFORMAT="%%F %%T "\n' > "$USERS_PROFILE_D/history.sh"
-    users_audit
-    _vpssec_refute _emitted users.history_insecure
-}
-
-@test "users audit: an indented HISTTIMEFORMAT in /etc/profile counts too" {
-    printf 'if [ "$PS1" ]; then\n    HISTTIMEFORMAT='"'"'%%F '"'"'\nfi\n' > "${USERS_SHELL_STARTUP[0]}"
-    users_audit
-    _vpssec_refute _emitted users.history_insecure
-}
-
-@test "users audit: HISTCONTROL is not judged; a commented-out HISTTIMEFORMAT is no timestamps" {
-    printf 'HISTCONTROL=ignoreboth\nHISTSIZE=1000\n' > "${USERS_SHELL_STARTUP[1]}"
-    printf '#export HISTTIMEFORMAT="%%F %%T "\n' > "$USERS_PROFILE_D/history.sh"
-    users_audit
-    [ "$(_desc users.history_insecure)" = "$(i18n users.hist_no_timestamps)" ]
-}
-
-# ---- login.defs FAILLOG_ENAB ---------------------------------------------------
-
-@test "users audit: LOG_UNKFAIL_ENAB is not asked for (it logs mistyped passwords)" {
-    printf 'FAILLOG_ENAB\t\tyes\nLOG_UNKFAIL_ENAB\tno\n' > "$USERS_LOGIN_DEFS"
-    users_audit
-    ! _emitted users.faillog_disabled
-}
-
-@test "users audit: FAILLOG_ENAB no is reported, in login.defs' own format" {
-    printf 'FAILLOG_ENAB no\n' > "$USERS_LOGIN_DEFS"
-    users_audit
-    [ "$(_desc users.faillog_disabled)" = "FAILLOG_ENAB no (should be yes)" ]
-}
-
-@test "users audit: the last FAILLOG_ENAB line is the one shadow uses" {
-    printf 'FAILLOG_ENAB yes\nFAILLOG_ENAB no\n' > "$USERS_LOGIN_DEFS"
-    users_audit
-    [ "$(_desc users.faillog_disabled)" = "FAILLOG_ENAB no (should be yes)" ]
-}
-
-@test "users audit: a malformed line after a valid yes changes nothing" {
-    # shadow skips the malformed line; Debian 12/13 and Rocky 9 checked.
-    printf 'FAILLOG_ENAB yes\nFAILLOG_ENAB=no\n' > "$USERS_LOGIN_DEFS"
-    users_audit
-    ! _emitted users.faillog_disabled
-}
-
-@test "users audit: a quoted yes is yes" {
-    printf 'FAILLOG_ENAB "yes"\n' > "$USERS_LOGIN_DEFS"
-    users_audit
-    ! _emitted users.faillog_disabled
-}
-
-@test "users audit: a trailing comment is part of the value, so it is not yes" {
-    printf 'FAILLOG_ENAB yes # on\n' > "$USERS_LOGIN_DEFS"
-    users_audit
-    [ "$(_desc users.faillog_disabled)" = "FAILLOG_ENAB yes # on (should be yes)" ]
-}
-
-@test "users audit: FAILLOG_ENAB=yes is not a setting and does not pass" {
-    printf 'FAILLOG_ENAB=yes\n' > "$USERS_LOGIN_DEFS"
-    users_audit
-    [ "$(_desc users.faillog_disabled)" = "FAILLOG_ENAB=yes: not a login.defs setting, so FAILLOG_ENAB stays off" ]
-}
-
-# ---- pwquality --------------------------------------------------------------
-
-# Expected values are libpwquality 1.4.5's own (python3-pwquality on Debian 12):
-# drop-ins in byte order, the main file last and winning.
-@test "users audit: pwquality.conf wins over its drop-ins" {
-    mkdir -p "$USERS_PWQUALITY_CONF.d"
-    printf 'minlen = 6\ndcredit = -1\nucredit = -1\n' > "$USERS_PWQUALITY_CONF"
-    printf 'minlen = 14\n' > "$USERS_PWQUALITY_CONF.d/50-site.conf"
-    users_audit
-    [[ "$(_desc users.pwquality_weak)" == *"minlen=6"* ]]
-}
-
-@test "users audit: drop-ins are read in byte order, not the locale's" {
-    locale -a 2>/dev/null | grep -ix 'en_US.utf-\?8' >/dev/null || skip "no en_US.UTF-8 locale"
-    mkdir -p "$USERS_PWQUALITY_CONF.d"
-    printf 'dcredit = -1\nucredit = -1\n' > "$USERS_PWQUALITY_CONF"
-    printf 'minlen = 14\n' > "$USERS_PWQUALITY_CONF.d/B-site.conf"
-    printf 'minlen = 7\n' > "$USERS_PWQUALITY_CONF.d/a-local.conf"
-    LC_ALL=en_US.UTF-8 users_audit
-    [[ "$(_desc users.pwquality_weak)" == *"minlen=7"* ]]
-}
-
 # ---- one backdoor, one finding --------------------------------------------------
 
 @test "users audit: a second UID 0 account is uid0_found's alone" {
@@ -431,19 +339,11 @@ _keyed_account() {
     return 0
 }
 
-@test "users audit: a 644 or 400 authorized_keys is what sshd accepts, not a finding" {
+@test "users audit: every account's keys are counted, whatever the file's mode" {
     _keyed_account alice 644
     _keyed_account bob 400
     users_audit
-    _vpssec_refute _emitted users.ssh_keys_perms
     [[ "$(jq -r '.[] | select(.id == "users.ssh_keys_info") | .title' "$VPSSEC_STATE/checks.json")" == *": 2" ]]
-}
-
-@test "users audit: a home others can write is a key-permission finding" {
-    _keyed_account alice 600
-    chmod 757 "$BATS_TEST_TMPDIR/home/alice"
-    users_audit
-    _emitted users.ssh_keys_perms
 }
 
 @test "users audit: keys are read from the files sshd reads for each user" {

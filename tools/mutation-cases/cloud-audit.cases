@@ -1,8 +1,8 @@
 # Mutation cases: tests/test_cloud_audit.bats against modules/cloud.sh.
 # mutate-suite: modules/cloud.sh tests/test_cloud_audit.bats
 #
-# pgrep, ps, systemctl, curl and the firewall dumps are stubs; the pgrep stub
-# answers as procps-ng 4 does, matching the 15-byte comm and nothing longer.
+# pgrep, ps, systemctl and curl are stubs; the pgrep stub answers as
+# procps-ng 4 does, matching the 15-byte comm and nothing longer.
 
 # ---- agents ------------------------------------------------------------
 
@@ -158,18 +158,3 @@ run_case "proxy/token-direct" 1 \
 run_case "proxy/status-direct" 1 \
     '    cloud_imds_curl -sS --max-time 1 --connect-timeout 1 \' \
     '    curl -sS --max-time 1 --connect-timeout 1 \'
-
-# ---- host firewall -----------------------------------------------------
-
-# The original defect: grep -q on the live pipe, so SIGPIPE reads as no match.
-run_case "firewall/grep-on-pipe" 1 \
-    '    if check_command iptables-save; then rules+=$(iptables-save 2>/dev/null || true)$'"'"'\n'"'"'; fi' \
-    '    if check_command iptables-save && iptables-save 2>/dev/null | grep -q '"'"'169\.254\.169\.254'"'"'; then return 0; fi'
-
-run_case "firewall/nft-not-read" 1 \
-    '    if check_command nft; then rules+=$(nft list ruleset 2>/dev/null || true); fi' \
-    '    :'
-
-run_case "firewall/alibaba-address-dropped" 1 \
-    '    grep -qE '"'"'169\.254\.169\.254|100\.100\.100\.200'"'"' <<<"$rules"' \
-    '    grep -qE '"'"'169\.254\.169\.254'"'"' <<<"$rules"'

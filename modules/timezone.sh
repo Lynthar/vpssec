@@ -7,11 +7,6 @@
 # module at a scratch tree instead of the host's real /etc.
 TZ_CONF="/etc/timezone"
 TZ_LOCALTIME="/etc/localtime"
-TZ_ZONEINFO="/usr/share/zoneinfo"
-TZ_LOCALE_GEN="/etc/locale.gen"
-TZ_DEFAULT_LOCALE="/etc/default/locale"
-TZ_LOCALE_CONF="/etc/locale.conf"
-TZ_ADJTIME="/etc/adjtime"
 # systemd-timesyncd touches this on every successful synchronisation.
 TZ_TIMESYNC_SYNCED="/run/systemd/timesync/synchronized"
 
@@ -27,19 +22,9 @@ timezone_audit() {
     # Check NTP synchronization
     print_item "$(i18n 'timezone.checking_ntp')"
     _timezone_check_ntp
-
-    # Check time drift
-    print_item "$(i18n 'timezone.checking_drift')"
-    _timezone_check_drift
-
-    # Check locale settings
-    print_item "$(i18n 'timezone.checking_locale')"
-    _timezone_check_locale
 }
 
 # Effective system timezone as "<tz>|<source>"; <tz> empty when unconfigured.
-# Shared by the audit and the fix on purpose: a second copy of this fallback
-# chain is how a fix and its audit drift apart.
 _timezone_current() {
     local tz=""
     local src=""
@@ -70,42 +55,27 @@ _timezone_current() {
     printf '%s|%s\n' "$tz" "$src"
 }
 
-# Pass condition of the timezone check: some timezone is configured.
-_timezone_configured() {
-    local tz
-    IFS='|' read -r tz _ <<< "$(_timezone_current)"
-    [[ -n "$tz" ]]
-}
-
-# Check current timezone setting
+# The timezone, as context: one passed check whatever the zone, its desc saying
+# when it is UTC. A host where no zone is named records nothing, since
+# /etc/localtime may still be a copied zone file and "UTC" would then be wrong.
 _timezone_check_current() {
-    local current_tz=""
-    local tz_source=""
+    local current_tz="" tz_source="" desc=""
     IFS='|' read -r current_tz tz_source <<< "$(_timezone_current)"
 
     if [[ -z "$current_tz" ]]; then
-        check_emit "timezone.not_configured" low failed \
-            desc="$(i18n 'timezone.not_configured_desc')" \
-            suggestion="$(i18n 'timezone.fix_set_timezone')" \
-            fix="timezone.set_timezone"
-        print_warn "$(i18n 'timezone.not_configured')"
-        return
+        log_info "Timezone: none named"
+        return 0
     fi
 
-    # Passed checks carry no fix: guide lists findings only. Changing a set
-    # timezone is the operator's call, so the command is given instead.
+    # Changing a set timezone is the operator's call, so the command is given.
     if [[ "$current_tz" == "UTC" || "$current_tz" == "Etc/UTC" ]]; then
-        check_emit "timezone.using_utc" low passed \
-            title="$(i18n 'timezone.current_timezone' "tz=$current_tz")" \
-            desc="$(i18n 'timezone.utc_note')" \
-            suggestion="$(i18n 'timezone.change_timezone_cmd')"
-        print_ok "$(i18n 'timezone.current_timezone' "tz=$current_tz")"
-    else
-        check_emit "timezone.configured" low passed \
-            title="$(i18n 'timezone.current_timezone' "tz=$current_tz")" \
-            suggestion="$(i18n 'timezone.change_timezone_cmd')"
-        print_ok "$(i18n 'timezone.current_timezone' "tz=$current_tz")"
+        desc=$(i18n 'timezone.utc_note')
     fi
+    check_emit "timezone.configured" low passed \
+        title="$(i18n 'timezone.current_timezone' "tz=$current_tz")" \
+        desc="$desc" \
+        suggestion="$(i18n 'timezone.change_timezone_cmd')"
+    print_ok "$(i18n 'timezone.current_timezone' "tz=$current_tz")"
 
     log_info "Timezone: $current_tz (source: $tz_source)"
 }
@@ -220,214 +190,20 @@ _timezone_check_ntp() {
     log_info "NTP status: $ntp_status (service: $ntp_service)"
 }
 
-# Pass condition of the RTC check. Without timedatectl there is nothing to
-# ask and the audit reports nothing, so that passes too.
-_timezone_rtc_utc() {
-    check_command timedatectl || return 0
-    [[ "$(timedatectl show --property=LocalRTC --value 2>/dev/null)" != "yes" ]]
-}
-
-# Check that the hardware clock is kept in UTC. Clock correctness itself is
-# covered locally by _timezone_check_ntp — do not add a network time probe;
-# a read-only audit should not phone a third-party endpoint.
-_timezone_check_drift() {
-    if ! _timezone_rtc_utc; then
-        # RTC in local time is generally not recommended for servers.
-        check_emit "timezone.rtc_local" low failed \
-            desc="$(i18n 'timezone.rtc_local_desc')" \
-            suggestion="$(i18n 'timezone.fix_rtc_utc')" \
-            fix="timezone.set_rtc_utc"
-        print_warn "$(i18n 'timezone.rtc_local')"
-    fi
-}
-
-# The system LANG, empty when none is set: localectl's answer when it gives
-# one, else the first locale file that exists. Never this process's LANG,
-# which sudo and ssh carry over from the operator's own terminal.
-_timezone_current_locale() {
-    local out f
-    if check_command localectl && out=$(localectl status 2>/dev/null) \
-       && grep -q 'System Locale:' <<<"$out"; then
-        # "(unset)" or "n/a" has no LANG= and yields nothing.
-        sed -n '/System Locale:/s/.*LANG=\([^ ,]*\).*/\1/p' <<<"$out"
-        return 0
-    fi
-    for f in "$TZ_LOCALE_CONF" "$TZ_DEFAULT_LOCALE"; do
-        [[ -e "$f" ]] || continue
-        sed -n 's/^[[:space:]]*LANG=//p' "$f" 2>/dev/null | tail -n 1 | tr -d "\"'"
-        return 0
-    done
-}
-
-# Is locale $1 compiled on this host? `locale -a` spells the codeset
-# normalised (UTF-8 as utf8), so both sides are compared in that form.
-_timezone_locale_installed() {
-    locale -a 2>/dev/null | awk -v want="$1" '
-        function norm(s,   i, c) {
-            i = index(s, ".")
-            if (i == 0) return s
-            c = tolower(substr(s, i + 1))
-            gsub(/[^a-z0-9@]/, "", c)
-            return substr(s, 1, i) c
-        }
-        norm($0) == norm(want) { found = 1 }
-        END { exit !found }'
-}
-
-# Pass condition of the locale check: anything but C / POSIX / empty.
-_timezone_locale_set() {
-    local current_locale
-    current_locale=$(_timezone_current_locale)
-    [[ "$current_locale" != "C" && "$current_locale" != "POSIX" && -n "$current_locale" ]]
-}
-
-# Check locale settings
-_timezone_check_locale() {
-    local current_locale
-    current_locale=$(_timezone_current_locale)
-
-    if ! _timezone_locale_set; then
-        check_emit "timezone.locale_not_set" low failed \
-            desc="$(i18n 'timezone.locale_not_set_desc')" \
-            suggestion="$(i18n 'timezone.fix_set_locale')" \
-            fix="timezone.set_locale"
-        print_warn "$(i18n 'timezone.locale_not_set')"
-    else
-        check_emit "timezone.locale_ok" low passed \
-            title="$(i18n 'timezone.locale_ok' "locale=$current_locale")" \
-            suggestion="$(i18n 'timezone.change_locale_cmd')"
-        print_ok "$(i18n 'timezone.locale_ok' "locale=$current_locale")"
-    fi
-
-    log_info "System locale: $current_locale"
-}
-
 # --- Timezone Fix ---
 
 timezone_fix() {
     local fix_id="$1"
 
     case "$fix_id" in
-        timezone.set_timezone)
-            _timezone_fix_set_timezone
-            ;;
         timezone.enable_ntp)
             _timezone_fix_enable_ntp
-            ;;
-        timezone.set_rtc_utc)
-            _timezone_fix_rtc_utc
-            ;;
-        timezone.set_locale)
-            _timezone_fix_set_locale
             ;;
         *)
             log_error "Unknown fix: $fix_id"
             return 1
             ;;
     esac
-}
-
-# Fix: Set timezone interactively
-_timezone_fix_set_timezone() {
-    print_info "$(i18n 'timezone.setting_timezone')"
-
-    # The menu cannot be answered non-interactively, so a host that has a
-    # timezone by now is left alone and reported as success.
-    local current_tz=""
-    IFS='|' read -r current_tz _ <<< "$(_timezone_current)"
-    if _noninteractive || ! _tty_readable; then
-        if [[ -n "$current_tz" ]]; then
-            print_ok "$(i18n 'timezone.already_configured' "tz=$current_tz")"
-            return 0
-        fi
-        print_warn "$(i18n 'timezone.needs_interactive')"
-        return 1
-    fi
-
-    # Common timezones for quick selection
-    local common_timezones=(
-        "Asia/Shanghai"
-        "Asia/Tokyo"
-        "Asia/Singapore"
-        "America/New_York"
-        "America/Los_Angeles"
-        "Europe/London"
-        "Europe/Paris"
-        "UTC"
-    )
-
-    tty_say ""
-    tty_say "$(i18n 'timezone.select_timezone'):"
-    tty_say ""
-
-    local i=1
-    for tz in "${common_timezones[@]}"; do
-        tty_say "  $i) $tz"
-        ((i++))
-    done
-    tty_say "  $i) $(i18n 'timezone.enter_custom')"
-
-    tty_say ""
-    tty_say -n "$(i18n 'common.enter_choice') [1-$i]: "
-    local choice
-    read -r choice 2>/dev/null </dev/tty || choice=""
-
-    local selected_tz=""
-    if [[ "$choice" =~ ^[0-9]+$ ]]; then
-        if ((choice >= 1 && choice < i)); then
-            selected_tz="${common_timezones[$((choice-1))]}"
-        elif ((choice == i)); then
-            tty_say -n "$(i18n 'timezone.enter_timezone'): "
-            read -r selected_tz 2>/dev/null </dev/tty || selected_tz=""
-        fi
-    fi
-
-    if [[ -z "$selected_tz" ]]; then
-        print_warn "$(i18n 'common.cancel')"
-        return 1
-    fi
-
-    # Validate timezone
-    if [[ ! -f "${TZ_ZONEINFO}/$selected_tz" ]]; then
-        print_error "$(i18n 'timezone.invalid_timezone' "tz=$selected_tz")"
-        return 1
-    fi
-
-    _timezone_apply "$selected_tz" "$current_tz"
-}
-
-# Switch the system timezone from $2 (may be empty) to $1. /etc/localtime is a
-# symlink that gets re-pointed, which rollback cannot restore: the previous
-# zone is handed back as an undo command instead.
-_timezone_apply() {
-    local selected_tz="$1" current_tz="$2" undo=""
-    # stdout is discarded: it carries the snapshot path.
-    backup_file "$TZ_CONF" >/dev/null || return 1
-    if check_command timedatectl; then
-        [[ -n "$current_tz" ]] && undo="timedatectl set-timezone $current_tz"
-        if timedatectl set-timezone "$selected_tz"; then
-            # timedated leaves the legacy /etc/timezone alone (Debian 12), so
-            # the two would disagree.
-            if [[ -f "$TZ_CONF" ]]; then
-                write_file_atomic "$TZ_CONF" "$selected_tz"$'\n' \
-                    || log_warn "Could not update $TZ_CONF"
-            fi
-            print_ok "$(i18n 'timezone.timezone_set' "tz=$selected_tz")"
-            record_undo timezone.set_timezone "$undo"
-            return 0
-        fi
-    else
-        [[ -n "$current_tz" ]] && undo="ln -sf ${TZ_ZONEINFO}/$current_tz $TZ_LOCALTIME"
-        if ln -sf "${TZ_ZONEINFO}/$selected_tz" "$TZ_LOCALTIME" \
-            && write_file_atomic "$TZ_CONF" "$selected_tz"$'\n'; then
-            print_ok "$(i18n 'timezone.timezone_set' "tz=$selected_tz")"
-            record_undo timezone.set_timezone "$undo"
-            return 0
-        fi
-    fi
-
-    print_error "$(i18n 'timezone.set_failed')"
-    return 1
 }
 
 # Fix: Enable NTP synchronization
@@ -482,80 +258,3 @@ _timezone_fix_enable_ntp() {
 # No sync_time fix: a fix_id no check emits is unreachable through the engine
 # while still being advertised by `vpssec help`. The actionable case is
 # handled by timezone.enable_ntp, whose check does emit its fix_id.
-
-# Fix: Set RTC to UTC
-_timezone_fix_rtc_utc() {
-    print_info "$(i18n 'timezone.setting_rtc_utc')"
-
-    if check_command timedatectl; then
-        # timedated rewrites or deletes /etc/adjtime: back it up (or record it
-        # as created) first, so rollback can put the old RTC mode back.
-        backup_file "$TZ_ADJTIME" >/dev/null || return 1
-        if timedatectl set-local-rtc 0; then
-            print_ok "$(i18n 'timezone.rtc_utc_set')"
-            return 0
-        fi
-    fi
-
-    print_error "$(i18n 'timezone.rtc_set_failed')"
-    return 1
-}
-
-# Fix: Set locale
-_timezone_fix_set_locale() {
-    print_info "$(i18n 'timezone.setting_locale')"
-
-    # NEVER override an already-valid locale: this fix is FIX_SAFE, and forcing
-    # en_US.UTF-8 would silently change the operator's language. Only a
-    # genuinely unset locale is set.
-    if _timezone_locale_set; then
-        print_ok "$(i18n 'timezone.locale_already_set' "locale=$(_timezone_current_locale)")"
-        return 0
-    fi
-
-    local target_locale="en_US.UTF-8"
-
-    # Generate locale if needed. Build the edited file in memory and write it
-    # atomically rather than `sed -i` in place: an interrupted in-place edit
-    # could truncate /etc/locale.gen.
-    if [[ -f "$TZ_LOCALE_GEN" ]]; then
-        if ! grep -q "^${target_locale}" "$TZ_LOCALE_GEN"; then
-            backup_file "$TZ_LOCALE_GEN" >/dev/null || return 1
-            local gen_content
-            gen_content=$(sed "s/^# *${target_locale}/${target_locale}/" "$TZ_LOCALE_GEN")
-            if write_file_atomic "$TZ_LOCALE_GEN" "$gen_content"; then
-                locale-gen &>/dev/null
-            fi
-        fi
-    fi
-
-    # Both branches below would record a locale that cannot be set: localectl
-    # refuses it, and the file written by hand makes every login warn.
-    if ! _timezone_locale_installed "$target_locale"; then
-        print_error "$(i18n 'timezone.locale_not_installed' "locale=$target_locale")"
-        return 1
-    fi
-
-    # localed writes whichever of these the distro uses (Debian 13 links one
-    # to the other); both are backed up or recorded as created beforehand.
-    if check_command localectl; then
-        backup_file "$TZ_DEFAULT_LOCALE" >/dev/null || return 1
-        backup_file "$TZ_LOCALE_CONF" >/dev/null || return 1
-        if localectl set-locale LANG="$target_locale"; then
-            print_ok "$(i18n 'timezone.locale_set' "locale=$target_locale")"
-            return 0
-        fi
-    fi
-
-    # Manual method (atomic write instead of a bare redirect).
-    if [[ -f "$TZ_DEFAULT_LOCALE" ]]; then
-        backup_file "$TZ_DEFAULT_LOCALE" >/dev/null || return 1
-        if write_file_atomic "$TZ_DEFAULT_LOCALE" "LANG=$target_locale"; then
-            print_ok "$(i18n 'timezone.locale_set' "locale=$target_locale")"
-            return 0
-        fi
-    fi
-
-    print_error "$(i18n 'timezone.locale_set_failed')"
-    return 1
-}

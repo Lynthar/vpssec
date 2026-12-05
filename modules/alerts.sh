@@ -31,10 +31,6 @@ _alerts_get_email() {
     fi
 }
 
-_alerts_check_mail_configured() {
-    check_command mail || check_command sendmail || check_command msmtp
-}
-
 # Is there somebody to ask for a webhook URL? Both predicates are required:
 # a readable /dev/tty (the prompts do not read stdin) AND no --yes /
 # --json-only, or an automated run parks on the prompt forever.
@@ -50,10 +46,6 @@ alerts_audit() {
     # Check alert configuration
     print_item "$(i18n 'alerts.check_config')"
     _alerts_audit_config
-
-    # Check notification capabilities
-    print_item "$(i18n 'alerts.check_capabilities')"
-    _alerts_audit_capabilities
 }
 
 _alerts_audit_config() {
@@ -98,21 +90,6 @@ _alerts_audit_config() {
             fix="alerts.setup_config"
         print_severity "low" "$(i18n 'alerts.config_not_found')"
     fi
-}
-
-# Webhooks need curl, which the entry point requires, so they are always there.
-_alerts_audit_capabilities() {
-    local capabilities=(webhook)
-
-    if _alerts_check_mail_configured; then
-        capabilities+=("email")
-    fi
-
-    local caps_list="${capabilities[*]}"
-    check_emit "alerts.capabilities_ok" low passed \
-        title="$(i18n 'alerts.capabilities_available')" \
-        desc="$(i18n 'alerts.capabilities_list' "types=$caps_list")"
-    print_ok "$(i18n 'alerts.capabilities' "types=$caps_list")"
 }
 
 # --- Alert Fix Functions ---

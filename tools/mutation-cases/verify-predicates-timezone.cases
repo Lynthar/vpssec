@@ -5,7 +5,3 @@
 run_case "ntp-enabled/requires-sync" 1 \
     '    [[ "$ntp_status" != "none" && "$ntp_status" != "unqueryable" ]]' \
     '    [[ "$ntp_status" == "synced" ]]'
-
-run_case "configured/empty-timezone-passes" 1 \
-    '    [[ -n "$tz" ]]' \
-    '    true'

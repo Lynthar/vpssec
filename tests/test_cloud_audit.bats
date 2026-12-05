@@ -136,14 +136,10 @@ SH
 
 # ---- the metadata service ----------------------------------------------
 
-# A host on cloud $1 (tier $2, tier2 by default). The firewall step, which runs
-# only outside a container, reads empty rulesets.
+# A host on cloud $1 (tier $2, tier2 by default).
 _vendor() {
     VPSSEC_CLOUD_PROVIDER="$1"
     VPSSEC_CLOUD_TIER="${2:-tier2}"
-    _vpssec_stub iptables-save 0
-    _vpssec_stub ip6tables-save 0
-    _vpssec_stub nft 0
     : > "$BATS_TEST_TMPDIR/routes"
     _metadata_service
 }
@@ -457,47 +453,22 @@ _all_imds_calls_bypass_proxies() {
     _all_imds_calls_bypass_proxies 30
 }
 
-# ---- the host firewall's view of the metadata service ------------------
+# ---- keeping non-root processes off the metadata service ------------------
 
-# iptables-save prints a ruleset of ~1.5 MB; $1 is a rule placed near its top.
-_big_ruleset() {
-    {
-        printf '*filter\n:INPUT ACCEPT [0:0]\n:OUTPUT ACCEPT [0:0]\n'
-        [[ -n "$1" ]] && printf '%s\n' "$1"
-        awk 'BEGIN { for (i = 0; i < 30000; i++)
-            printf "-A INPUT -s 10.0.%d.%d/32 -p tcp -m tcp --dport 443 -j ACCEPT\n", int(i / 256) % 256, i % 256 }'
-        printf 'COMMIT\n'
-    } > "$BATS_TEST_TMPDIR/rules"
-    _vpssec_stub_script iptables-save <<SH
-cat "$BATS_TEST_TMPDIR/rules"
-SH
-    _vpssec_stub ip6tables-save 0
-    _vpssec_stub nft 0
-}
+@test "imds: IMDSv1 and leaked user-data advise a root-only firewall rule and what it breaks" {
+    # Any process here can ask the metadata service, for credentials or for user-data;
+    # an owner match keeps the rest out, and a non-root app using the instance role with them.
+    _vendor aws tier1
+    _route GET 169.254.169.254/latest/meta-data/ 200
+    _leaky_user_data
+    _route GET 169.254.169.254/latest/user-data 200 "$BATS_TEST_TMPDIR/ud"
 
-@test "imds firewall: a rule near the top of a large ruleset is seen" {
-    # Large enough that a reader stopping at the first match leaves the
-    # writer blocked on a full pipe.
-    _big_ruleset '-A OUTPUT -d 169.254.169.254/32 -m owner ! --uid-owner 0 -j DROP'
-
-    run _cloud_imds_firewall_restricted
-    [ "$status" -eq 0 ]
-}
-
-@test "imds firewall: an nft rule on Alibaba's metadata address counts" {
-    _vpssec_absent_command iptables-save
-    _vpssec_absent_command ip6tables-save
-    _vpssec_stub_script nft <<'SH'
-printf 'table inet filter {\n\tchain output {\n\t\tip daddr 100.100.100.200 meta skuid != 0 drop\n\t}\n}\n'
-SH
-
-    run _cloud_imds_firewall_restricted
-    [ "$status" -eq 0 ]
-}
-
-@test "imds firewall: a large ruleset without the address is not a restriction" {
-    _big_ruleset ''
-
-    run _cloud_imds_firewall_restricted
-    [ "$status" -eq 1 ]
+    _cloud_audit_imds >/dev/null
+    _emitted | grep -qx 'cloud.imds_v1_enabled failed'
+    _emitted | grep -qx 'cloud.user_data_leaked_secrets failed'
+    local id
+    for id in cloud.imds_v1_enabled cloud.user_data_leaked_secrets; do
+        [[ "$(_field "$id" suggestion)" == *"--uid-owner 0"* ]]
+        [[ "$(_field "$id" suggestion)" == *"instance role"* ]]
+    done
 }

@@ -84,6 +84,46 @@ run_case "nat/note-everywhere" 1 \
     '    [[ -n "$2" && "$1" == *"@$2 "* ]] && printf '"' %s'"' "$(i18n '"'networking.nat_address_note'"' "addr=$2")"' \
     '    [[ -n "$2" ]] && printf '"' %s'"' "$(i18n '"'networking.nat_address_note'"' "addr=$2")"'
 
-run_case "nat/note-never" 2 \
+run_case "nat/note-never" 3 \
     '    nat=$(_net_nat_public_addr)' \
     '    nat=""'
+
+# The NAT address listed a second time, as private, beside the public line that names it.
+run_case "private/nat-address-twice" 1 \
+    '        [[ -n "$port" && "$ip" != "$nat" ]] || continue' \
+    '        [[ -n "$port" ]] || continue'
+
+# Private networks: one range forgotten, a ULA read by its first letters, the listing dropped,
+# or a dangerous port there scored high as if it were public.
+run_case "private/rfc1918-10-missed" 1 \
+    '            (( o1 == 10 || (o1 == 172 && o2 >= 16 && o2 <= 31) || (o1 == 192 && o2 == 168) \' \
+    '            (( (o1 == 172 && o2 >= 16 && o2 <= 31) || (o1 == 192 && o2 == 168) \'
+
+run_case "private/cgnat-missed" 1 \
+    '               || (o1 == 100 && o2 >= 64 && o2 <= 127) ))' \
+    '               || 0 ))'
+
+run_case "private/ula-by-prefix" 1 \
+    '        v6) [[ "${ip,,}" =~ ^f[cd][0-9a-f]{2}: ]] ;;' \
+    '        v6) [[ "${ip,,}" =~ ^f[cd] ]] ;;'
+
+run_case "private/ula-missed" 1 \
+    '        v6) [[ "${ip,,}" =~ ^f[cd][0-9a-f]{2}: ]] ;;' \
+    '        v6) return 1 ;;'
+
+run_case "private/listing-dropped" 1 \
+    '            private+=("$label")' \
+    '            :'
+
+run_case "private/dangerous-scored" 1 \
+    '        if [[ "$scope" == public ]] && _net_port_in "$port" "${NET_DANGEROUS_PUBLIC_PORTS[@]}"; then' \
+    '        if _net_port_in "$port" "${NET_DANGEROUS_PUBLIC_PORTS[@]}"; then'
+
+run_case "private/pass-beside-listing" 1 \
+    '    if (( ${#dangerous[@]} == 0 && count == 0 )); then' \
+    '    if (( ${#dangerous[@]} == 0 && ${#exposed[@]} == 0 )); then'
+
+# DNS expected again: an open resolver on 53 left out of the inventory.
+run_case "dns/expected-again" 1 \
+    '    443     # HTTPS' \
+    '    443 53  # HTTPS'

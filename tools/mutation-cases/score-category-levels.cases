@@ -3,19 +3,10 @@
 #
 # Score categories the suite pins by id, and by its pass/fail pairing rule.
 
-# sudo logging passes in both of its states, so scoring it scores nothing.
-run_case "score/sudo-logging-ok-scored" 1 \
-    '    ["logging.sudo_logging_ok"]="info"' \
-    '    ["logging.sudo_logging_ok"]="recommended"'
-
-run_case "score/sudo-no-events-scored" 1 \
-    '    ["logging.sudo_no_events"]="info"' \
-    '    ["logging.sudo_no_events"]="recommended"'
-
 # A heuristic that matches nothing proves nothing, so its clean result is info.
 run_case "score/cron-clean-scored" 1 \
-    '    ["scheduling.cron_clean"]="info"' \
-    '    ["scheduling.cron_clean"]="recommended"'
+    '    ["filesystem.cron_ok"]="info"' \
+    '    ["filesystem.cron_ok"]="recommended"'
 
 # Dropped from FIX_CONFIRM, MaxAuthTries is no longer a fix that asks first.
 run_case "fix/max-auth-tries-unasked" 1 \
@@ -27,3 +18,13 @@ run_case "fix/max-auth-tries-unasked" 1 \
 run_case "pairing/at-jobs-pass-scored" 1 \
     '    ["scheduling.no_at_jobs"]="info"' \
     '    ["scheduling.no_at_jobs"]="recommended"'
+
+# An intrusion indicator scored again: signs of compromise move a configuration score.
+run_case "intrusion/indicator-scored" 1 \
+    '    ["malware.hidden_processes"]="info"' \
+    '    ["malware.hidden_processes"]="required"'
+
+# A detector left out of the intrusion table sits unscored among the lows, listed first nowhere.
+run_case "intrusion/indicator-unlisted" 1 \
+    '    malware.suspicious_path malware.reverse_shell malware.c2_connection' \
+    '    malware.suspicious_path malware.reverse_shell'

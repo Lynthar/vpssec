@@ -685,6 +685,33 @@ SH
     _vpssec_refute grep -q "conf\.all\.rp_filter" "$VPSSEC_SYSCTL_CONF"
 }
 
+@test "harden_network: a loose rp_filter is left as it is on a host that routes nothing" {
+    # 2 still drops spoofed sources the routing table cannot reach; only 0 is weak.
+    _host_static_ipv6
+    _sysctl_seed net.ipv4.conf.all.rp_filter 2
+    _sysctl_seed net.ipv4.conf.default.rp_filter 2
+    _iface ens18 rp_filter=2
+    _sysctl_seed net.ipv4.tcp_syncookies 0
+
+    run _kernel_fix_network_params
+    [ "$status" -eq 0 ]
+    _dropin_has net.ipv4.tcp_syncookies 1
+    [ "$(_runtime net.ipv4.conf.all.rp_filter)" = 2 ]
+    [ "$(_runtime net.ipv4.conf.ens18.rp_filter)" = 2 ]
+    _vpssec_refute grep -q rp_filter "$VPSSEC_SYSCTL_CONF"
+    _kernel_network_params_ok
+}
+
+@test "harden_network: a disabled rp_filter becomes strict on a host that routes nothing" {
+    _host_static_ipv6
+    _sysctl_seed net.ipv4.conf.all.rp_filter 0
+
+    run _kernel_fix_network_params
+    [ "$status" -eq 0 ]
+    _dropin_has net.ipv4.conf.all.rp_filter 1
+    [ "$(_runtime net.ipv4.conf.all.rp_filter)" = 1 ]
+}
+
 # ==============================================================================
 # Interfaces: keys the kernel combines with conf.all by OR, or by the larger
 # ==============================================================================
@@ -745,25 +772,23 @@ _audit_network() {
     [[ "$(_emitted_field kernel.network_params_medium desc)" != *eth1* ]]
 }
 
-@test "interfaces: rp_filter is flagged where the interface's own value is the one in force" {
-    # The kernel takes the larger of the two: systemd's 50-default.conf leaves
-    # every interface at 2 (loose) whatever conf.all says; a 0 there changes nothing.
+@test "interfaces: rp_filter 1 or 2 passes on an interface, 0 is flagged where it is in force" {
+    # The kernel takes the larger of the interface's value and conf.all: systemd's
+    # 50-default.conf leaves every interface at 2 (loose), and a 0 under all=1 decides nothing.
     i18n_load en_US
     _host_static_ipv6
     _sysctl_seed net.ipv4.conf.all.rp_filter 1
     _iface ens18 rp_filter=2
     _iface ens19 rp_filter=0
+    _kernel_network_params_ok
 
+    # Under all=0 the interface's own 0 is the value in force; its own 2 still passes.
+    _sysctl_seed net.ipv4.conf.all.rp_filter 0
     _audit_network
     local desc
     desc=$(_emitted_field kernel.network_params_medium desc)
-    [[ "$desc" == *"net.ipv4.conf.ens18.rp_filter=2"* ]]
-    [[ "$desc" != *ens19* ]]
-
-    # Stock Ubuntu: 2 on both. The interface's own 2 is in force there too.
-    _sysctl_seed net.ipv4.conf.all.rp_filter 2
-    _audit_network
-    [[ "$(_emitted_field kernel.network_params_medium desc)" == *"net.ipv4.conf.ens18.rp_filter=2"* ]]
+    [[ "$desc" == *"net.ipv4.conf.ens19.rp_filter=0"* ]]
+    [[ "$desc" != *ens18* ]]
 }
 
 @test "interfaces: conf.all.rp_filter=0 below every interface's own 2 is judged nowhere" {
@@ -828,8 +853,8 @@ _audit_network() {
     # a name can change, and two interfaces need the same single line.
     _host_static_ipv6
     _sysctl_seed net.ipv4.conf.all.send_redirects 0
-    _sysctl_seed net.ipv4.conf.all.rp_filter 1
-    _iface ens18 send_redirects=1 rp_filter=2
+    _sysctl_seed net.ipv4.conf.all.rp_filter 0
+    _iface ens18 send_redirects=1 rp_filter=0
     _iface ens19 send_redirects=1
 
     run _kernel_fix_network_params

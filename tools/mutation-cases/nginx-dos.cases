@@ -36,3 +36,30 @@ run_case "default/counted-where-servers-set-it" 1 \
 run_case "default/unset-config-passes" 1 \
     '            if (!n) print ENVIRON["D"] "\thttp{} " ENVIRON["DFLT"]' \
     '            nothing = 0'
+
+# The rate limit judged by the zone again: a limit_req_zone no limit_req uses passes.
+run_case "rate/zone-counts" 1 \
+    '    _nginx_has_directive "$effective" limit_req || items+=("$(i18n '"'"'nginx.dos_item_rate'"'"')")' \
+    '    _nginx_has_directive "$effective" limit_req_zone || items+=("$(i18n '"'"'nginx.dos_item_rate'"'"')")'
+
+# One of the four left out of the merged finding, or its threshold moved.
+run_case "defaults/keepalive-dropped" 1 \
+    '    (( secs > 30 )) && items+=("$(i18n '"'"'nginx.dos_item_keepalive'"'"' "raw=$raw" "where=$where")")' \
+    '    (( secs > 75 )) && items+=("$(i18n '"'"'nginx.dos_item_keepalive'"'"' "raw=$raw" "where=$where")")'
+
+run_case "defaults/send-dropped" 1 \
+    '    (( secs > 10 )) && items+=("$(i18n '"'"'nginx.dos_item_send'"'"' "raw=$raw" "where=$where")")' \
+    '    (( secs > 60 )) && items+=("$(i18n '"'"'nginx.dos_item_send'"'"' "raw=$raw" "where=$where")")'
+
+run_case "defaults/reset-dropped" 1 \
+    '        || items+=("$(i18n '"'"'nginx.dos_item_reset'"'"')")' \
+    '        || :'
+
+run_case "defaults/severity-medium" 1 \
+    '        check_emit "nginx.dos_hardening_defaults" low failed \' \
+    '        check_emit "nginx.dos_hardening_defaults" medium failed \'
+
+# The pass held back by the CIS timeouts again, which have findings of their own.
+run_case "ok/needs-cis-timeouts" 1 \
+    '    if (( ${#items[@]} )); then' \
+    '    if (( ${#items[@]} || cht > 10 || cbt > 10 )); then'

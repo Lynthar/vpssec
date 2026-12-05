@@ -43,38 +43,6 @@ run_case "home/no-login-counted" 1 \
     '        _has_login_shell "$shell" || continue' \
     '        :'
 
-run_case "faillog/no-not-reported" 1 \
-    "        [[ \"\${val,,}\" == yes ]] || i18n 'users.faillog_should_yes' \"key=FAILLOG_ENAB\" \"val=\$val\"" \
-    '        :'
-
-run_case "faillog/malformed-passes" 1 \
-    "        i18n 'users.faillog_malformed' \"line=\$bad\"" \
-    '        :'
-
-run_case "faillog/first-line-wins" 1 \
-    '            val="${BASH_REMATCH[1]}" have=1' \
-    '            (( have )) || val="${BASH_REMATCH[1]}"; have=1'
-
-run_case "faillog/comment-dropped" 1 \
-    '            val="${BASH_REMATCH[1]}" have=1' \
-    '            val="${BASH_REMATCH[1]%%[[:space:]]#*}" have=1'
-
-run_case "faillog/quotes-kept" 1 \
-    '        if [[ "$l" =~ ^[[:space:]]*FAILLOG_ENAB[[:space:]][[:space:]\"]*([^\"]*) ]]; then' \
-    '        if [[ "$l" =~ ^[[:space:]]*FAILLOG_ENAB[[:space:]]([^\"]*) ]]; then'
-
-run_case "faillog/malformed-overrides" 1 \
-    '            bad="$l"' \
-    '            bad="$l" have=0'
-
-run_case "pwquality/main-ignored" 1 \
-    '    [[ -f "$USERS_PWQUALITY_CONF" ]] && files+=("$USERS_PWQUALITY_CONF")' \
-    '    :'
-
-run_case "pwquality/locale-order" 1 \
-    "    done < <(printf '%s\\n' \"\$USERS_PWQUALITY_CONF.d\"/*.conf | LC_ALL=C sort)" \
-    "    done < <(printf '%s\\n' \"\$USERS_PWQUALITY_CONF.d\"/*.conf | sort)"
-
 # ---- one account, one finding; shadow lines with no account --------------------
 
 run_case "uid0/duplicate-uids-again" 1 \
@@ -103,14 +71,10 @@ run_case "cloud/unknown-provider-skips" 1 \
     '    [[ "$(vpssec_cloud_tier)" != unknown ]] || return 1' \
     '    :'
 
-# ---- authorized_keys: StrictModes, not a list of modes; the size cap --------------
-
-run_case "keys/mode-whitelist" 1 \
-    '            strictmodes_refused_path "$user" "$authkeys" >/dev/null && perms_ok="no"' \
-    '            [[ "$(stat -L -c %a "$authkeys")" != 600 && "$(stat -L -c %a "$authkeys")" != 400 ]] && perms_ok="no"'
+# ---- authorized_keys: the size cap --------------------------------------------------
 
 run_case "keys/oversize-unreported" 1 \
-    '                findings+=("$user|unread|||0|$authkeys")' \
+    '                findings+=("$user|unread|$authkeys")' \
     '                :'
 
 # ---- sudoers: the main file is named only when visudo names it --------------------
@@ -178,25 +142,3 @@ run_case "nopasswd/interpreter-low" 1 \
 run_case "nopasswd/sticky-dir-root-held" 1 \
     '        [[ "${st%% *}" == 0 ]] && (( (8#${st##* } & 8#022) == 0 )) || return 1' \
     '        [[ "${st%% *}" == 0 ]] || return 1'
-
-# Bash history: HISTTIMEFORMAT set in any system-wide startup file, exported or not,
-# indented or not; a commented-out one is none.
-run_case "history/never-reported" 1 \
-    '    if ! _users_history_timestamped; then' \
-    '    if false; then'
-
-run_case "history/profile-d-unread" 1 \
-    '    for f in "${USERS_SHELL_STARTUP[@]}" "$USERS_PROFILE_D"/*.sh; do' \
-    '    for f in "${USERS_SHELL_STARTUP[@]}"; do'
-
-run_case "history/export-missed" 1 \
-    '        grep -qsE '"'"'^[[:space:]]*(export[[:space:]]+)?HISTTIMEFORMAT='"'"' "$f" && return 0' \
-    '        grep -qsE '"'"'^[[:space:]]*HISTTIMEFORMAT='"'"' "$f" && return 0'
-
-run_case "history/indent-missed" 1 \
-    '        grep -qsE '"'"'^[[:space:]]*(export[[:space:]]+)?HISTTIMEFORMAT='"'"' "$f" && return 0' \
-    '        grep -qsE '"'"'^(export[[:space:]]+)?HISTTIMEFORMAT='"'"' "$f" && return 0'
-
-run_case "history/comment-counts" 1 \
-    '        grep -qsE '"'"'^[[:space:]]*(export[[:space:]]+)?HISTTIMEFORMAT='"'"' "$f" && return 0' \
-    '        grep -qsE '"'"'[[:space:]]*(export[[:space:]]+)?HISTTIMEFORMAT='"'"' "$f" && return 0'

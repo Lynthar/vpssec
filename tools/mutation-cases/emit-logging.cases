@@ -43,13 +43,23 @@ run_case "logrotate/binary-not-required" 1 \
 
 # A brute-forced day regraded to unscored.
 run_case "ssh-logs/many-regraded" 1 \
-    '        check_emit "logging.ssh_many_failures" low failed \' \
-    '        check_emit "logging.ssh_many_failures" info failed \'
+    '            check_emit "logging.ssh_many_failures" low failed \' \
+    '            check_emit "logging.ssh_many_failures" info failed \'
 
 # The many-failures bar raised past 150 attempts.
 run_case "ssh-logs/many-threshold-raised" 1 \
-    '    if ((failed_logins > 100)); then' \
-    '    if ((failed_logins > 200)); then'
+    '        if ((failed_logins > 100)); then' \
+    '        if ((failed_logins > 200)); then'
+
+# Failures counted as a finding where sshd takes no password to guess.
+run_case "ssh-logs/password-gate-dropped" 1 \
+    '    if ((failed_logins > 20)) && _logging_ssh_takes_password; then' \
+    '    if ((failed_logins > 20)); then'
+
+# The answer inverted: a password host reads as key-only.
+run_case "ssh-logs/password-answer-inverted" 1 \
+    '    ! _ssh_key_only' \
+    '    _ssh_key_only'
 
 # Each rejected connection counted once, however many passwords it tried.
 run_case "ssh-logs/failed-lines-not-counted" 1 \
@@ -58,10 +68,10 @@ run_case "ssh-logs/failed-lines-not-counted" 1 \
 
 # A quiet day recorded as a failure.
 run_case "ssh-logs/ok-recorded-failed" 1 \
-    '        check_emit "logging.ssh_logs_ok" low passed \' \
-    '        check_emit "logging.ssh_logs_ok" low failed \'
+    '    check_emit "logging.ssh_logs_ok" low passed \' \
+    '    check_emit "logging.ssh_logs_ok" low failed \'
 
 # The some-failures bar lowered under six attempts.
 run_case "ssh-logs/some-threshold-lowered" 1 \
-    '    elif ((failed_logins > 20)); then' \
-    '    elif ((failed_logins > 5)); then'
+    '    if ((failed_logins > 20)) && _logging_ssh_takes_password; then' \
+    '    if ((failed_logins > 5)) && _logging_ssh_takes_password; then'

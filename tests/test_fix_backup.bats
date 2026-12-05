@@ -158,24 +158,6 @@ setup() {
     _vpssec_refute grep -q "Backup templates generated in" <<<"$output"
 }
 
-# ---- what the report claims -----------------------------------------
-
-@test "critical-paths check: the report does not claim those paths are backed up" {
-    # This check is hardcoded `passed` and only asks which of five directories
-    # exist; it never reads the backup tool's config, excludes or snapshots. The
-    # wording must keep saying what was measured, or the green tick overclaims.
-    # shellcheck source=/dev/null
-    source "$(_vpssec_repo_root)/core/state.sh"
-    state_init
-
-    _backup_audit_critical_paths
-
-    local desc
-    desc=$(jq -r '.[] | select(.id == "backup.critical_paths") | .desc' \
-        "$VPSSEC_STATE/checks.json")
-    [[ "$desc" == *"does not check whether your backup actually covers them"* ]]
-}
-
 # ---- the artifacts stay inert ---------------------------------------
 
 @test "generate_templates: nothing is installed, only written under the templates dir" {

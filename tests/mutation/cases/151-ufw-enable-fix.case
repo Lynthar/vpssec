@@ -1,5 +1,5 @@
 # Plant: ufw installed and left inactive, as a fresh install is.
-# Expect: ufw.disabled → ufw.enable → ufw.enabled. The fix allows every sshd port,
+# Expect: ufw.disabled → ufw.enable → ufw.firewall_active. The fix allows every sshd port,
 # shows the rules and asks on the terminal before enabling (FIX_TTY_ANSWERS).
 # ufw's rule files change through ufw; restoring them under a live firewall
 # could cut the session, so no file is backed up and the logged undo command
@@ -11,7 +11,7 @@ EXPECT_SEVERITY="medium"
 MODULE="ufw"
 FIX_ID="ufw.enable"
 FIX_TTY_ANSWERS="yes"
-EXPECT_FIXED_ID="ufw.enabled"
+EXPECT_FIXED_ID="ufw.firewall_active"
 EXPECT_FIXED_STATUS="passed"
 ROLLBACK_BY="undo"
 EXPECT_ROLLBACK_ID="ufw.disabled"

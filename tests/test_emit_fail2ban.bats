@@ -56,7 +56,6 @@ _audit() { if "$@"; then :; fi; }
     _f2b_running
     _audit fail2ban_audit
     [ "$(_vpssec_emitted fail2ban.)" = "$(printf '%s\n' \
-        'fail2ban.custom_config passed low' \
         'fail2ban.jails_active passed low' \
         'fail2ban.service_active passed low' \
         'fail2ban.ssh_jail_disabled failed low')" ]

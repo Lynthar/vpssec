@@ -7,14 +7,9 @@
 # Named, not inlined: the seams that let a test point this module's readers
 # at fixtures instead of the host's real files.
 USERS_SHADOW_FILE="/etc/shadow"
-USERS_LOGIN_DEFS="/etc/login.defs"
-USERS_PWQUALITY_CONF="/etc/security/pwquality.conf"
 # GCP's guest agent: the accounts it created from metadata keys, and its sudo rule.
 USERS_GCP_AGENT_USERS="/var/lib/google/google_users"
 USERS_GCP_SUDOERS="/etc/sudoers.d/google_sudoers"
-# What every login or terminal bash reads; a per-user rc covers one user only.
-declare -ga USERS_SHELL_STARTUP=(/etc/profile /etc/bash.bashrc /etc/bashrc)
-USERS_PROFILE_D="/etc/profile.d"
 
 # System users that should have shells (whitelist)
 declare -ga ALLOWED_SHELL_USERS=(
@@ -368,9 +363,8 @@ _find_recent_users() {
     printf '%s\n' "${recent[@]}"
 }
 
-# One line per user with keys, "user|keys||perms_ok|suspicious|", over every key
-# file sshd reads for that user; "user|unread|||0|path" for a file too large to
-# read. perms_ok is no when StrictModes would refuse any of the files.
+# One line per user with keys, "user|keys|suspicious", over every key file sshd
+# reads for that user; "user|unread|path" for a file too large to read.
 _analyze_ssh_keys() {
     local findings=()
 
@@ -380,21 +374,17 @@ _analyze_ssh_keys() {
         [[ "$uid" -lt 1000 && "$user" != "root" ]] && continue
         ! _has_login_shell "$shell" && continue
 
-        local authkeys key_count=0 n perms_ok="yes" suspicious_keys=0 line comment
+        local authkeys key_count=0 n suspicious_keys=0 line comment
         while IFS= read -r authkeys; do
             [[ -f "$authkeys" ]] || continue
             # Counted via the shared helper, which recognises ECDSA and FIDO keys
             # and options-prefixed lines that a `^ssh-` match would miss.
             if ! n=$(count_authorized_keys "$authkeys"); then
-                findings+=("$user|unread|||0|$authkeys")
+                findings+=("$user|unread|$authkeys")
                 continue
             fi
             (( n > 0 )) || continue
             key_count=$(( key_count + n ))
-
-            # As sshd's StrictModes judges it: 400 or 644 is fine; a path others
-            # can write, up to the home, or a foreign owner is not.
-            strictmodes_refused_path "$user" "$authkeys" >/dev/null && perms_ok="no"
 
             # Check for suspicious key comments
             while read -r line; do
@@ -407,7 +397,7 @@ _analyze_ssh_keys() {
             done < "$authkeys"
         done < <(sshd_authorized_keys_files "$user")
 
-        (( key_count > 0 )) && findings+=("$user|$key_count||$perms_ok|$suspicious_keys|")
+        (( key_count > 0 )) && findings+=("$user|$key_count|$suspicious_keys")
     done < <(getent passwd 2>/dev/null)
 
     printf '%s\n' "${findings[@]}"
@@ -457,136 +447,6 @@ _find_unusual_home() {
     done < <(getent passwd 2>/dev/null)
 
     printf '%s\n' "${unusual[@]}"
-}
-
-# Check password policy in /etc/login.defs
-_check_password_policy() {
-    local issues=()
-    local login_defs="/etc/login.defs"
-
-    if [[ ! -f "$login_defs" ]]; then
-        i18n 'users.pp_login_defs_missing'
-        return
-    fi
-
-    # Check PASS_MAX_DAYS
-    local pass_max=$(grep -E "^PASS_MAX_DAYS" "$login_defs" 2>/dev/null | awk '{print $2}')
-    if [[ -z "$pass_max" ]]; then
-        issues+=("$(i18n 'users.pp_max_unset')")
-    elif [[ "$pass_max" == "99999" ]] || { [[ "$pass_max" =~ ^[0-9]+$ ]] && (( pass_max > 365 )); }; then
-        # Guard the arithmetic: a non-numeric admin-edited value (e.g.
-        # "PASS_MAX_DAYS unlimited") in `[[ x -gt N ]]` is treated as a
-        # variable name and, if unbound, aborts the WHOLE audit under set -u.
-        issues+=("$(i18n 'users.pp_max_long' "val=$pass_max")")
-    fi
-
-    # Check PASS_MIN_DAYS
-    local pass_min=$(grep -E "^PASS_MIN_DAYS" "$login_defs" 2>/dev/null | awk '{print $2}')
-    if [[ -z "$pass_min" || "$pass_min" == "0" ]]; then
-        issues+=("$(i18n 'users.pp_min_zero' "val=$pass_min")")
-    fi
-
-    # Check PASS_MIN_LEN (may be deprecated in favor of pam)
-    local pass_len=$(grep -E "^PASS_MIN_LEN" "$login_defs" 2>/dev/null | awk '{print $2}')
-    if [[ "$pass_len" =~ ^[0-9]+$ ]] && (( pass_len < 8 )); then
-        issues+=("$(i18n 'users.pp_len_short' "val=$pass_len")")
-    fi
-
-    # Check PASS_WARN_AGE (guard the arithmetic against non-numeric values)
-    local pass_warn=$(grep -E "^PASS_WARN_AGE" "$login_defs" 2>/dev/null | awk '{print $2}')
-    if [[ -z "$pass_warn" ]] || { [[ "$pass_warn" =~ ^[0-9]+$ ]] && (( pass_warn < 7 )); }; then
-        issues+=("$(i18n 'users.pp_warn_short' "val=$pass_warn")")
-    fi
-
-    printf '%s\n' "${issues[@]}"
-}
-
-# Effective value of a pwquality directive across the supplied files, with
-# libpwquality's ASCII-order last-write-wins semantics. Pure-data variant;
-# the production wrapper enumerates the real paths.
-_pwquality_get_directive_from_files() {
-    local key="$1"
-    shift
-    [[ $# -eq 0 ]] && return 0
-
-    awk -v k="$key" '
-        { sub(/[[:space:]]*#.*$/, "") }
-        $0 ~ ("^[[:space:]]*" k "[[:space:]]*=") {
-            split($0, a, "=")
-            v = a[2]
-            gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
-            val = v
-        }
-        END { if (val != "") print val }
-    ' "$@"
-}
-
-_pwquality_get_directive() {
-    local key="$1" f
-    local -a files=()
-    # libpwquality's order: the drop-ins in byte order, then the main file,
-    # whose value therefore wins over any drop-in.
-    while IFS= read -r f; do
-        [[ -f "$f" ]] && files+=("$f")
-    done < <(printf '%s\n' "$USERS_PWQUALITY_CONF.d"/*.conf | LC_ALL=C sort)
-    [[ -f "$USERS_PWQUALITY_CONF" ]] && files+=("$USERS_PWQUALITY_CONF")
-    [[ ${#files[@]} -eq 0 ]] && return 0
-    _pwquality_get_directive_from_files "$key" "${files[@]}"
-}
-
-# Check password quality settings (pwquality.conf or pam_pwquality)
-_check_pwquality() {
-    local issues=()
-
-    # Check if pwquality is used in PAM
-    local pam_uses_pwquality=false
-    if grep -rq "pam_pwquality" /etc/pam.d/ 2>/dev/null; then
-        pam_uses_pwquality=true
-    fi
-
-    if [[ "$pam_uses_pwquality" == false ]]; then
-        # Check for pam_cracklib as alternative
-        if ! grep -rq "pam_cracklib" /etc/pam.d/ 2>/dev/null; then
-            issues+=("$(i18n 'users.pwq_no_module')")
-        fi
-    fi
-
-    # pwquality.conf plus its .d drop-ins, in libpwquality's order.
-    if [[ -f "$USERS_PWQUALITY_CONF" || -d "$USERS_PWQUALITY_CONF.d" ]]; then
-        # Every comparison guards with a numeric regex first: a non-numeric
-        # value would be read as a variable name and abort under set -u.
-        # dcredit/ucredit are legitimately negative, so they allow a '-'.
-        local minlen
-        minlen=$(_pwquality_get_directive minlen)
-        if [[ -z "$minlen" ]] || { [[ "$minlen" =~ ^[0-9]+$ ]] && (( minlen < 8 )); }; then
-            issues+=("$(i18n 'users.pwq_minlen_short' "val=$minlen")")
-        fi
-
-        local dcredit ucredit
-        dcredit=$(_pwquality_get_directive dcredit)
-        ucredit=$(_pwquality_get_directive ucredit)
-
-        # Negative values mean required, 0 or positive means not enforced
-        if [[ -z "$dcredit" ]] || { [[ "$dcredit" =~ ^-?[0-9]+$ ]] && (( dcredit >= 0 )); }; then
-            issues+=("$(i18n 'users.pwq_dcredit')")
-        fi
-        if [[ -z "$ucredit" ]] || { [[ "$ucredit" =~ ^-?[0-9]+$ ]] && (( ucredit >= 0 )); }; then
-            issues+=("$(i18n 'users.pwq_ucredit')")
-        fi
-    fi
-
-    printf '%s\n' "${issues[@]}"
-}
-
-# Check bash history security settings
-# Everyone's bash history carries timestamps: a system-wide startup file assigns
-# HISTTIMEFORMAT. Any value counts; once it is set, even empty, bash writes them.
-_users_history_timestamped() {
-    local f
-    for f in "${USERS_SHELL_STARTUP[@]}" "$USERS_PROFILE_D"/*.sh; do
-        grep -qsE '^[[:space:]]*(export[[:space:]]+)?HISTTIMEFORMAT=' "$f" && return 0
-    done
-    return 1
 }
 
 # Accounts sharing a non-zero UID: either accidental aliasing or a deliberate
@@ -656,64 +516,6 @@ _check_hash_method() {
     esac
 
     printf '%s\n' "${issues[@]}"
-}
-
-# Hash rounds. ONLY relevant for SHA-256/SHA-512: yescrypt, bcrypt, md5 and
-# des never consult SHA_CRYPT_*_ROUNDS, so flagging them fires on every
-# stock Debian 12+ host. glibc defaults to the 5000 minimum when unset.
-_check_hash_rounds() {
-    local pam_method="" f
-    for f in /etc/pam.d/common-password /etc/pam.d/system-auth /etc/pam.d/password-auth; do
-        [[ -f "$f" ]] || continue
-        pam_method=$(grep -E '^password[[:space:]]+(\[[^]]*\]|\S+)[[:space:]]+pam_unix\.so' "$f" 2>/dev/null \
-            | grep -oiE '\b(yescrypt|sha512|sha256|md5|blowfish|bigcrypt|des)\b' \
-            | head -1 | tr '[:upper:]' '[:lower:]')
-        [[ -n "$pam_method" ]] && break
-    done
-    # Fall back to login.defs ENCRYPT_METHOD when PAM doesn't name a method
-    if [[ -z "$pam_method" ]]; then
-        pam_method=$(grep -E '^ENCRYPT_METHOD' /etc/login.defs 2>/dev/null \
-            | awk '{print tolower($2)}')
-    fi
-
-    case "$pam_method" in
-        sha512|sha256) ;;   # rounds parameter is relevant
-        *) return 0 ;;       # yescrypt/bcrypt/md5/des/unset — skip
-    esac
-
-    local rmin
-    rmin=$(grep -E '^SHA_CRYPT_MIN_ROUNDS' /etc/login.defs 2>/dev/null | awk '{print $2}')
-    if [[ -z "$rmin" ]]; then
-        i18n 'users.rounds_unset'
-    elif [[ "$rmin" =~ ^[0-9]+$ ]] && (( rmin < 10000 )); then
-        # Numeric guard before (( )): a non-numeric value in login.defs would
-        # otherwise be treated as an arithmetic variable name and abort the
-        # users audit under `set -u` (skipping the later sudoers-syntax check).
-        i18n 'users.rounds_low' "val=$rmin"
-    fi
-}
-
-# FAILLOG_ENAB as shadow's login.defs reader takes it: the last "NAME value"
-# line wins, the value whole up to any quote ("yes # x" is not yes). Lines in
-# another shape are skipped by shadow, so one matters only when none is valid.
-_check_faillog_logging() {
-    local l val="" have=0 bad=""
-    [[ -r "$USERS_LOGIN_DEFS" ]] || return 0
-    while IFS= read -r l || [[ -n "$l" ]]; do
-        l="${l%"${l##*[![:space:]]}"}"
-        [[ "$l" =~ ^[[:space:]]*FAILLOG_ENAB([[:space:]=]|$) ]] || continue
-        if [[ "$l" =~ ^[[:space:]]*FAILLOG_ENAB[[:space:]][[:space:]\"]*([^\"]*) ]]; then
-            val="${BASH_REMATCH[1]}" have=1
-        else
-            bad="$l"
-        fi
-    done < "$USERS_LOGIN_DEFS"
-    if (( have )); then
-        [[ "${val,,}" == yes ]] || i18n 'users.faillog_should_yes' "key=FAILLOG_ENAB" "val=$val"
-    elif [[ -n "$bad" ]]; then
-        i18n 'users.faillog_malformed' "line=$bad"
-    fi
-    return 0
 }
 
 # sudoers integrity via visudo -c. A syntax error either locks operators out
@@ -873,25 +675,16 @@ users_audit() {
 
     # 6. Analyze SSH authorized_keys - MEDIUM
     local ssh_keys=$(_analyze_ssh_keys)
-    local bad_perms=0
     local suspicious_keys=0
     local users_with_keys=0
     local unread=()
 
-    while IFS='|' read -r user key_count perms perms_ok sus_count path; do
+    while IFS='|' read -r user key_count rest; do
         [[ -z "$user" ]] && continue
-        [[ "$key_count" == unread ]] && { unread+=("$path"); continue; }
+        [[ "$key_count" == unread ]] && { unread+=("$rest"); continue; }
         ((users_with_keys++)) || true
-        [[ "$perms_ok" == "no" ]] && { ((bad_perms++)) || true; }
-        ((suspicious_keys += sus_count)) || true
+        ((suspicious_keys += rest)) || true
     done <<< "$ssh_keys"
-
-    if [[ "$bad_perms" -gt 0 ]]; then
-        check_emit "users.ssh_keys_perms" medium failed \
-            title="$(i18n 'users.ssh_keys_perms'): $bad_perms" \
-            desc="$(i18n 'users.ssh_keys_perms_desc')" \
-            suggestion="$(i18n 'users.fix_key_perms')"
-    fi
 
     # Not read, so a local user cannot stall the audit with one; the size alone
     # is worth a look.
@@ -940,45 +733,6 @@ users_audit() {
             suggestion="$(i18n 'users.review_home')"
     fi
 
-    # 9. Check password policy in login.defs - MEDIUM
-    local policy_issues=$(_check_password_policy)
-    local policy_count=$(count_lines "$policy_issues")
-
-    if [[ -n "$policy_issues" && "$policy_count" -gt 0 ]]; then
-        local policy_list
-        policy_list=$(join_lines "; " <<<"$policy_issues")
-
-        check_emit "users.password_policy_weak" low failed \
-            title="$(i18n 'users.password_policy_weak'): $(i18n 'common.n_issues' "n=$policy_count")" \
-            desc="$policy_list" \
-            suggestion="$(i18n 'users.fix_password_policy')"
-    else
-        check_emit "users.password_policy_ok" info passed \
-            desc="$(i18n 'users.password_policy_ok_desc')"
-    fi
-
-    # 10. Check password quality settings - LOW
-    local pwquality_issues=$(_check_pwquality)
-    local pwquality_count=$(count_lines "$pwquality_issues")
-
-    if [[ -n "$pwquality_issues" && "$pwquality_count" -gt 0 ]]; then
-        local pwq_list
-        pwq_list=$(join_lines "; " <<<"$pwquality_issues")
-
-        check_emit "users.pwquality_weak" low failed \
-            title="$(i18n 'users.pwquality_weak'): $(i18n 'common.n_issues' "n=$pwquality_count")" \
-            desc="$pwq_list" \
-            suggestion="$(i18n 'users.fix_pwquality')"
-    fi
-
-    # 11. Bash history timestamps - LOW. HISTCONTROL is not judged: Debian's
-    # skeleton .bashrc ships ignoreboth, and which commands to keep is the operator's.
-    if ! _users_history_timestamped; then
-        check_emit "users.history_insecure" low failed \
-            desc="$(i18n 'users.hist_no_timestamps')" \
-            suggestion="$(i18n 'users.fix_history')"
-    fi
-
     # Medium, not high: a duplicate UID 0 — the actual backdoor pattern — is
     # reported separately and at high by users.uid0_found. A collision among
     # regular UIDs is ambiguous file ownership.
@@ -1001,26 +755,6 @@ users_audit() {
         check_emit "users.weak_hash_method" low failed \
             desc="$hash_list" \
             suggestion="$(i18n 'users.fix_hash_method')"
-    fi
-
-    # 14. SHA crypt rounds (Lynis AUTH-9230) - LOW / defense in depth
-    local rounds_issue
-    rounds_issue=$(_check_hash_rounds)
-    if [[ -n "$rounds_issue" ]]; then
-        check_emit "users.hash_rounds_low" low failed \
-            desc="$rounds_issue" \
-            suggestion="$(i18n 'users.fix_hash_rounds')"
-    fi
-
-    # 15. Failed-login logging (Lynis AUTH-9408) - LOW
-    local faillog_issues
-    faillog_issues=$(_check_faillog_logging)
-    if [[ -n "$faillog_issues" ]]; then
-        local fl_list
-        fl_list=$(join_lines "; " <<<"$faillog_issues")
-        check_emit "users.faillog_disabled" low failed \
-            desc="$fl_list" \
-            suggestion="$(i18n 'users.fix_faillog')"
     fi
 
     # Medium: sudo logs and skips a malformed drop-in rather than failing

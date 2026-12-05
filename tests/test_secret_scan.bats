@@ -103,7 +103,6 @@ _scan() { _vpssec_scan_secrets_in_content "$1"; }
     source "$(_vpssec_repo_root)/modules/cloud.sh"
     VPSSEC_CLOUD_PROVIDER="aws-or-compatible"
     VPSSEC_CLOUD_TIER=""
-    _cloud_imds_in_container() { return 0; }
     local key="AKIA$(_rep C 16)"
     _vpssec_stub_script curl <<SH
 case "\$*" in

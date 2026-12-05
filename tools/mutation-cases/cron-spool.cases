@@ -21,3 +21,13 @@ run_case "cron/comments-read" 1 \
 run_case "cron/package-exemption-dropped" 1 \
     '    file_package_verified "$file" >/dev/null && return 0' \
     '    :'
+
+# A fetch other than curl or wget piped to a shell goes unreported.
+run_case "cron/fetch-to-shell-narrowed" 1 \
+    '        "(curl|wget|fetch|http_proxy).*\\|.*sh"' \
+    '        "(curl|wget).*\\|.*sh"'
+
+# The same line matched twice, once per overlapping pattern, counts twice.
+run_case "cron/fetch-to-shell-doubled" 1 \
+    '        "(curl|wget|fetch|http_proxy).*\\|.*sh"' \
+    '        "(curl|wget|fetch|http_proxy).*\\|.*sh" "curl.*\\|.*sh"'
