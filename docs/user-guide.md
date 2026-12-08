@@ -91,6 +91,9 @@ sudo vpssec guide --fix=ssh.set_max_auth_tries
 
 **通过条件**: 系统中只有 root 账户的 UID 为 0
 
+**报告位置**: 查出额外的 UID 0 账户时，它和恶意软件检测的命中一起排在报告最前面的「入侵迹象」一节，
+同时照常计分（`summary.json` 里带 `intrusion_indicator: true`）
+
 **自动修复**: 无（仅告警）
 
 **修复方法**:
@@ -943,8 +946,10 @@ ufw default allow outgoing
 | 3389 / 5900 | RDP / VNC | 走 VPN 或 SSH 隧道 |
 | 8080 | HTTP 代理/管理后台 | 评估是否对外开放 |
 
-不在表里、又对 Anywhere 放行的端口（22、80、443 除外）也会列出来，提示你复核。
-MySQL、PostgreSQL、Redis、MongoDB、Elasticsearch、Docker API 命中时为高危，其余为中危。
+不在表里、又对 Anywhere 放行的端口（22、80、443 与 sshd 监听的端口除外）也会列出来，提示你复核。
+MySQL、PostgreSQL、Redis、MongoDB、Elasticsearch、Docker API 命中时为高危，其余敏感端口（放行全部端口的规则也算）为中危，
+要复核的端口一并列在同一条里。只有要复核的端口、没有敏感端口时，改报一条不计分的低危
+`ufw.rules_to_review`：代理机、游戏服放行自己的服务端口，正是这台机器存在的理由，由你确认哪些该留。
 
 **自动修复**: 无（仅告警）
 
@@ -1116,10 +1121,14 @@ fail2ban-client get sshd maxretry
 
 ### 1. 暴露端口检测
 
-**检测内容**: 检查容器是否把端口发布在回环以外的地址上（`0.0.0.0`、`::` 或某个公网 IP）
+**检测内容**: 检查容器是否把端口发布在回环以外的地址上（`0.0.0.0`、`::` 或某个具体地址），按容器列出，
+如 `web: 80, 443; db: 203.0.113.5:5432`：发布在通配地址上的只写端口，绑在某个地址上的连地址一起写
 
-**为什么重要**: 发布在这些地址上的端口所有网络接口都能访问；而且 Docker 自己改写 iptables，
-发布的端口走的是转发链，不经过 UFW 管的入站规则，`ufw deny` 挡不住它
+**为什么重要**: 发布在这些地址上的端口所有网络接口都能访问；而且 Docker 用自己的 NAT 规则发布端口，
+流量在到达 UFW 过滤的 INPUT 链之前就被转走，不经过 UFW 管的入站规则，`ufw deny` 挡不住它。
+UFW 在生效时，描述里会写明这一点；dockerd 配置了 `"iptables": false`（或命令行带 `--iptables=false`）
+时 Docker 不建 NAT 规则，描述改说这些端口的流量照常经过 UFW 的入站规则。`DOCKER-USER` 链里有
+规则（Docker 自建时是空的，旧版只有一条 `RETURN`）时描述会提一句，但不核对它们管不管这些端口
 
 **自动修复**: `docker.generate_proxy_template`（模板类）：只写出一份反向代理模板供你审阅部署，
 在你部署并改掉端口发布之前，这一项照旧失败
@@ -1157,7 +1166,32 @@ docker run --cap-add NET_ADMIN myimage
 
 ---
 
-### 3. Root 用户容器检测
+### 3. 容器触及宿主机检测
+
+**检测内容**: 列出在跑的容器里挂了 Docker 的控制 socket（`/var/run/docker.sock`、`/run/docker.sock`，
+或带着它的整个 `/run`、`/var/run`）、
+挂了宿主机根目录 `/`（分只读 `/:ro` 与可写 `/:rw`），或用了 `--pid=host` 的，逐个点名，
+如 `traefik: /var/run/docker.sock; backup: /:ro; netdata: pid=host`。这一项只列出、不计分
+
+**为什么重要**: Docker socket 就是完整的 Docker API，挂成只读也一样：容器里能用它的进程可以起一个
+特权容器，也就是宿主机 root。可写地挂了 `/`，容器就能改宿主机的文件。这两种为高危；只读挂 `/`
+（看得到宿主机的所有文件）与 `pid=host`（看得到宿主机的所有进程）为中危
+
+**自动修复**: 无（仅告警）。`docker.generate_proxy_template` 生成的模板同样给 Traefik 挂了 socket，
+照模板部署后这一项会列出 Traefik
+
+**修复方法**:
+```bash
+# 服务用不着的，去掉 compose 里对应的 volumes / pid 行（或 docker run 的 -v、--pid=host），再重建容器
+docker compose up -d --force-recreate <服务名>
+
+# 确实要调 Docker API 的服务（Traefik、Portainer、Watchtower），改连一个带过滤的 socket 代理，
+# 例如 tecnativa/docker-socket-proxy，只放开它用得到的 API
+```
+
+---
+
+### 4. Root 用户容器检测
 
 **检测内容**: 检查容器是否以 root 用户运行。nginx、traefik、caddy 等官方镜像的主进程就是 root，
 所以这一项只列出、不计分；和挂载宿主机敏感路径或 `docker.sock` 合在一起看才是高风险信号
@@ -1183,7 +1217,7 @@ docker run --user 1000:1000 myimage
 
 ---
 
-### 4. 守护进程安全配置检测
+### 5. 守护进程安全配置检测
 
 **检测内容**: 检查 dockerd **正在用的** `no-new-privileges`：新容器里的进程不能再通过 setuid
 等方式提权。答案取自 `docker info`（Engine 24 起），所以只写进 `daemon.json`、还没加载的设置
@@ -1225,9 +1259,10 @@ docker info --format '{{json .SecurityOptions}}'   # Engine 24 起应含 name=no
 本模块的发现全部只告警，vpssec 不做任何自动处置。处置之前先保留证据（进程信息、可疑文件的
 副本、日志），删掉之后就无从查起入侵是怎么发生的。
 
-这些发现是主机可能已被入侵的迹象，不是配置缺口，所以不计分。终端、`summary.md` 与 SARIF 都把它们
-放在最前面的「入侵迹象」一节（SARIF 里排在结果最前、带 `intrusion-indicator` 标签），`summary.json`
-里这类检查带 `intrusion_indicator: true`。什么都没命中时，那一节写「本轮恶意软件启发式检测未命中」，
+这些发现是主机可能已被入侵的迹象，又是启发式判断、不是配置缺口，所以不计分。终端、`summary.md` 与
+SARIF 都把它们放在最前面的「入侵迹象」一节（SARIF 里排在结果最前、带 `intrusion-indicator` 标签），
+`summary.json` 里这类检查带 `intrusion_indicator: true`。同一节还收 users 模块的额外 UID 0 账户，
+它照常计分。什么都没命中时，那一节写「本轮恶意软件启发式检测未命中」，
 并列出这些启发式不查、要自己去看的持久化位置：systemd 单元、crontab 与 `/etc/cron.*`、各账户的
 `~/.ssh/authorized_keys`。
 
@@ -1539,13 +1574,17 @@ preflight/timezone 会自动随任何 `--include` 一起运行，无需手动列
 
 ### 评分类别
 
+一条发现要同时满足两条才计分：它是操作者能在本机消除的安全姿态，而且消除之前一直存在。
+其余的归 `info`：启发式的入侵迹象、清单、会自己过去的状态（apt 锁被占、刚开机时 NTP 还没同步）、
+日常维护（待装的只有普通更新）、工具前提与个人偏好。
+
 | 类别 | 说明 | 示例 |
 |---|---|---|
 | `required` | 始终计入分数 | SSH 认证、防火墙、kernel ASLR |
 | `recommended` | 始终计入分数，与 `required` 同权 | fail2ban、AppArmor、内核网络参数 |
 | `conditional` | 仅当组件已安装时计入 | Docker、Nginx、Cloudflared |
 | `optional` | 只在 `--strict` 下计入 | SSH 弱算法、fail2ban 的 maxretry、Nginx 的请求头与请求体超时、SGID 文件 |
-| `info` | 不影响分数 | 云厂商识别、auditd、logrotate、alerts、backup、恶意软件检测（入侵迹象） |
+| `info` | 不影响分数 | 云厂商识别、auditd、logrotate、alerts、backup、恶意软件检测的命中、只有普通更新待装、NTP 未同步 |
 
 这样保证没使用的组件不会拖累分数。
 
@@ -1572,7 +1611,7 @@ preflight/timezone 会自动随任何 `--include` 一起运行，无需手动列
 | `ufw` | 防火墙（UFW/firewalld/iptables/nftables；只认真正在过滤入站的规则集） |
 | `fail2ban` | Fail2ban 服务 + SSH jail + 活动 jail 清单 |
 | `networking` | 监听端口（公网/loopback 区分、危险端口黑名单、混杂模式接口） |
-| `update` | 系统更新（安全更新、自动更新、内核版本不匹配 reboot 检测） |
+| `update` | 系统更新（安全更新、自动更新、发行版安全支持期、内核版本不匹配 reboot 检测） |
 | `kernel` | 内核加固（ASLR、sysctl 网络/安全参数、IPv6、少用协议模块黑名单） |
 | `filesystem` | 文件系统（SUID/SGID、权限、umask、敏感文件含 shadow- 备份、可疑 cron 条目） |
 | `baseline` | 基线（AppArmor/SELinux、未用服务、文件完整性工具、传统不安全服务） |

@@ -165,19 +165,49 @@ _docker_unaudited_runtime() {
     printf '%s' "${found[*]:-}"
 }
 
+# Ports published on a NON-loopback binding, "<container>\t<port>" a line in docker's order, each
+# once: the port or range ("9000-9001", the CLI merges adjacent ones) before "->", as
+# "<address>:<port>" when bound to one address rather than a wildcard. One docker ps for all.
 _docker_get_exposed_ports() {
-    # Publicly published ports: the port or range ("9000-9001", the CLI merges
-    # adjacent ones) before "->" on any NON-loopback binding — IPv6 wildcard,
-    # bracketed IPv6 and specific public IPs included.
-    _docker ps --format '{{.Ports}}' 2>/dev/null | tr ',' '\n' | awk '
-        /->/ {
-            hp = $0; sub(/->.*/, "", hp); gsub(/[[:space:]]/, "", hp)
-            port = hp; sub(/.*:/, "", port)
-            addr = hp; sub(/:[0-9]+(-[0-9]+)?$/, "", addr); gsub(/[][]/, "", addr)
-            if (addr ~ /^127\./ || addr == "::1") next
-            if (port ~ /^[0-9]+(-[0-9]+)?$/) print port
+    _docker ps --format '{{.Names}}\t{{.Ports}}' 2>/dev/null | awk -F'\t' '
+        {
+            k = split($2, b, ",")
+            for (i = 1; i <= k; i++) {
+                if (b[i] !~ /->/) continue
+                hp = b[i]; sub(/->.*/, "", hp); gsub(/[[:space:]]/, "", hp)
+                port = hp; sub(/.*:/, "", port)
+                addr = hp; sub(/:[0-9]+(-[0-9]+)?$/, "", addr); gsub(/[][]/, "", addr)
+                if (addr ~ /^127\./ || addr == "::1") continue
+                if (port !~ /^[0-9]+(-[0-9]+)?$/) continue
+                if (addr != "" && addr != "0.0.0.0" && addr != "::")
+                    port = (addr ~ /:/) ? "[" addr "]:" port : addr ":" port
+                if (!(($1, port) in seen)) { seen[$1, port] = 1; print $1 "\t" port }
+            }
         }
-    ' | sort -u
+    '
+}
+
+# Does iptables' DOCKER-USER chain hold a rule other than a bare RETURN? Docker 28 and later
+# create it empty, earlier releases with that one RETURN.
+_docker_user_rules() {
+    local out
+    check_command iptables || return 1
+    out=$(iptables -S DOCKER-USER 2>/dev/null) || return 1
+    awk '$1 == "-A" && $0 != "-A DOCKER-USER -j RETURN" { f = 1 } END { exit !f }' <<<"$out"
+}
+
+# What ufw makes of published ports, a sentence or two led by a space; nothing unless ufw is the
+# firewall. Docker's NAT diverts them before the INPUT chain ufw filters (docs.docker.com/engine/
+# network/packet-filtering-firewalls, "Docker and ufw"); dockerd set to iptables false adds none.
+_docker_ufw_note() {
+    [[ "$(fw_backend 2>/dev/null)" == ufw ]] || return 0
+    if _docker_configured_setting iptables false; then
+        printf ' %s' "$(i18n 'docker.exposed_ports_no_nat')"
+        return 0
+    fi
+    printf ' %s' "$(i18n 'docker.exposed_ports_bypass_ufw')"
+    if _docker_user_rules; then printf ' %s' "$(i18n 'docker.exposed_ports_docker_user')"; fi
+    return 0
 }
 
 _docker_get_privileged_containers() {
@@ -189,6 +219,22 @@ _docker_get_privileged_containers() {
         fi
     done
     printf '%s\n' "${privileged[@]}"
+}
+
+# Running containers reaching into the host, "<high|medium>\t<name>: <what>[, <what>]" a line: a
+# mount of the Docker socket or of the /run holding it (read-only too: it is the whole API) or a
+# writable / is high, pid=host or a read-only / medium. One inspect and one jq a container.
+_docker_get_host_control_containers() {
+    local c
+    for c in $(_docker ps -q 2>/dev/null); do
+        _docker inspect "$c" 2>/dev/null | jq -r '.[0] as $c | ($c.Mounts // []) as $m
+            | [$m[] | select(.Source | IN("/var/run/docker.sock", "/run/docker.sock", "/var/run", "/run")) | .Source]
+              + [$m[] | select(.Source == "/") | if .RW then "/:rw" else "/:ro" end]
+              + (if $c.HostConfig.PidMode == "host" then ["pid=host"] else [] end)
+            | select(length > 0)
+            | (if any(. != "pid=host" and . != "/:ro") then "high" else "medium" end)
+              + "\t" + ($c.Name | ltrimstr("/")) + ": " + join(", ")'
+    done
 }
 
 # The effective uid host process $1 runs as inside its user namespace (under
@@ -423,6 +469,9 @@ docker_audit() {
     print_item "$(i18n 'docker.check_privileged')"
     _docker_audit_privileged
 
+    print_item "$(i18n 'docker.check_host_control')"
+    _docker_audit_host_control
+
     # Check containers running as root
     print_item "$(i18n 'docker.check_root_containers')"
     _docker_audit_root_containers
@@ -490,13 +539,18 @@ _docker_audit_exposed_ports() {
     local count=$(count_lines "$ports")
 
     if ((count > 0)); then
-        local port_list=$(echo "$ports" | tr '\n' ' ')
+        # "web: 80, 443; db: 203.0.113.5:5432", containers in docker's order.
+        local list=$(awk -F'\t' '
+            !($1 in at) { order[++n] = $1; at[$1] = $2; next }
+            { s = at[$1] ", " $2; at[$1] = s }
+            END { for (i = 1; i <= n; i++) printf "%s%s: %s", (i > 1 ? "; " : ""), order[i], at[order[i]] }
+        ' <<<"$ports")
         check_emit "docker.exposed_ports" medium failed \
             title="$(i18n 'docker.exposed_ports' "count=$count")" \
-            desc="$(i18n 'docker.exposed_ports_desc' "list=$port_list")" \
+            desc="$(i18n 'docker.exposed_ports_desc' "list=$list")$(_docker_ufw_note)" \
             suggestion="$(i18n 'docker.exposed_ports_suggestion')" \
             fix="docker.generate_proxy_template"
-        print_severity "medium" "$(i18n 'docker.exposed_ports' "count=$count"): $port_list"
+        print_severity "medium" "$(i18n 'docker.exposed_ports' "count=$count"): $list"
     elif ! _docker_query_failed; then
         check_emit "docker.no_exposed_ports" low passed
         print_ok "$(i18n 'docker.no_exposed_ports')"
@@ -517,6 +571,27 @@ _docker_audit_privileged() {
     elif ! _docker_query_failed; then
         check_emit "docker.no_privileged" low passed
         print_ok "$(i18n 'docker.no_privileged')"
+    fi
+}
+
+# Listed, never scored: what each container holds of the host. High where one holds what a
+# privileged container would (docker.sock, a writable /), else medium.
+_docker_audit_host_control() {
+    local found=$(_docker_get_host_control_containers)
+    local count=$(count_lines "$found")
+
+    if ((count > 0)); then
+        local severity=medium list=$(cut -f2- <<<"$found")
+        if grep -q '^high' <<<"$found"; then severity=high; fi
+        list="${list//$'\n'/; }"
+        check_emit "docker.host_control_containers" "$severity" failed \
+            title="$(i18n 'docker.host_control_containers' "count=$count")" \
+            desc="$(i18n 'docker.host_control_containers_desc' "list=$list")" \
+            suggestion="$(i18n 'docker.host_control_containers_suggestion')"
+        print_severity "$severity" "$(i18n 'docker.host_control_containers' "count=$count"): $list"
+    elif ! _docker_query_failed; then
+        check_emit "docker.no_host_control" low passed
+        print_ok "$(i18n 'docker.no_host_control')"
     fi
 }
 

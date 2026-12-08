@@ -163,6 +163,22 @@ _intrusion_and_others() {
     jq -e '[.checks[] | select(.intrusion_indicator) | .scored] == [false, false]' "$j"
 }
 
+@test "every report: a second UID 0 account leads with the malware hits and still scores" {
+    _add ssh.password_auth_enabled ssh high failed "Password auth" "" "" ""
+    _add users.uid0_found users high failed "UID 0 accounts: 1" "toor" "" ""
+    _add malware.clean malware info passed "No malware heuristic hit this run" "Review systemd units" "" ""
+    local j="$BATS_TEST_TMPDIR/summary.json" s="$BATS_TEST_TMPDIR/summary.sarif"
+    report_generate_json "$j" >/dev/null
+    jq -e '[.checks[] | select(.intrusion_indicator) | [.id, .scored]] == [["users.uid0_found", true]]' "$j"
+    report_generate_sarif "$s" >/dev/null
+    jq -e '.runs[0].results[0] | .ruleId == "users.uid0_found"
+        and (.properties.tags | index("intrusion-indicator") != null)' "$s"
+    report_generate_markdown "$md" >/dev/null
+    run _md_section_text 'Intrusion indicators'
+    [[ "$output" == *"- 🔴 **UID 0 accounts: 1**: toor"* ]]
+    [[ "$output" == *"Malware-scan hits are heuristics"* && "$output" != *"Password auth"* ]]
+}
+
 # ---- runnable advice ---------------------------------------------------------------
 
 @test "next steps: an audit-only distro is not told to run guide or rollback" {

@@ -177,14 +177,19 @@ _malware_failures() {
         "$(_vpssec_repo_root)/modules/malware.sh" | cut -d'"' -f2 | LC_ALL=C sort -u
 }
 
-@test "intrusion indicators: each is a malware failure that scores nothing" {
-    # Unscored, they lead every report instead; a scored one would also move
-    # a score that measures configuration, not compromise.
+@test "intrusion indicators: the malware hits score nothing, any other is a failure its module emits" {
+    # Heuristic hits are unscored: the score measures configuration. A definite finding
+    # (a second UID 0 account) keeps its category; an id nothing emits would lead nothing.
     local id stray=""
     (( ${#INTRUSION_CHECKS[@]} > 10 ))
     for id in "${INTRUSION_CHECKS[@]}"; do
-        grep -qx "$id" <<<"$(_malware_failures)" || stray+="$id (not emitted as a failure) "
-        [[ "${CHECK_SCORE_CATEGORY[$id]:-}" == info ]] || stray+="$id (scored) "
+        if [[ "$id" == malware.* ]]; then
+            grep -qx "$id" <<<"$(_malware_failures)" || stray+="$id (not emitted as a failure) "
+            [[ "${CHECK_SCORE_CATEGORY[$id]:-}" == info ]] || stray+="$id (scored) "
+        else
+            grep -qE "check_emit \"${id//./\\.}\" [a-z]+ failed" \
+                "$(_vpssec_repo_root)/modules/${id%%.*}.sh" || stray+="$id (not emitted as a failure) "
+        fi
     done
     [ -z "$stray" ] || { echo "$stray" >&2; return 1; }
 }

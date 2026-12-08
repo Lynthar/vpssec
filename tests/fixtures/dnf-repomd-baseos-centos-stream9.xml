@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<repomd xmlns="http://linux.duke.edu/metadata/repo" xmlns:rpm="http://linux.duke.edu/metadata/rpm">
+  <revision>9-stream</revision>
+  <tags>
+    <distro cpeid="cpe:/o:centos-stream:centos-stream:9">CentOS Stream 9</distro>
+  </tags>
+  <data type="primary">
+    <checksum type="sha256">865effc1391995bd0133d0c967e79d42dcb48afbee464e0dcb1fd7e2b421f40e</checksum>
+    <open-checksum type="sha256">0fc40d52ed90555f1c8d8c2ed438c5811903a32fea634ba3b69ede8a2d1c4187</open-checksum>
+    <location href="repodata/865effc1391995bd0133d0c967e79d42dcb48afbee464e0dcb1fd7e2b421f40e-primary.xml.zst"/>
+    <timestamp>1796053359</timestamp>
+    <size>2854452</size>
+    <open-size>67546512</open-size>
+  </data>
+  <data type="filelists">
+    <checksum type="sha256">285b06503fc541034042718a1e76385f662646c35b20f696ec0d46e329fb9dbf</checksum>
+    <open-checksum type="sha256">49c188b399d3940cd80dbf0f68a3912af2b459e25f3ae07cbfa86d684e681be0</open-checksum>
+    <location href="repodata/285b06503fc541034042718a1e76385f662646c35b20f696ec0d46e329fb9dbf-filelists.xml.zst"/>
+    <timestamp>1796053359</timestamp>
+    <size>1002269</size>
+    <open-size>26675871</open-size>
+  </data>
+  <data type="other">
+    <checksum type="sha256">76a5bd1f3e95ce0c65309fc2e16efb651e539d630d4887c617587a1b5da81054</checksum>
+    <open-checksum type="sha256">0896128939df9835e18187564ad190e579fc6d474c615cb5172af088a18cf5c0</open-checksum>
+    <location href="repodata/76a5bd1f3e95ce0c65309fc2e16efb651e539d630d4887c617587a1b5da81054-other.xml.zst"/>
+    <timestamp>1796053359</timestamp>
+    <size>474739</size>
+    <open-size>26439219</open-size>
+  </data>
+  <data type="group">
+    <checksum type="sha256">908ae08ead2d653fab44991f0bd6c0f64344f9bd2fef8b980f0ce187d34f9125</checksum>
+    <open-checksum type="sha256">4d28f8201ea13064bd559c5f9efdc227f472b44bea67e1fd2fe310d136dc2692</open-checksum>
+    <location href="repodata/908ae08ead2d653fab44991f0bd6c0f64344f9bd2fef8b980f0ce187d34f9125-comps-BaseOS.aarch64.xml.xz"/>
+    <timestamp>1796053357</timestamp>
+    <size>54972</size>
+    <open-size>286164</open-size>
+  </data>
+</repomd>

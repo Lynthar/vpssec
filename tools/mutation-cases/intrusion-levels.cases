@@ -1,0 +1,9 @@
+# Mutation cases: tests/test_report_render.bats against core/security_levels.sh.
+# mutate-suite: core/security_levels.sh tests/test_report_render.bats
+#
+# INTRUSION_CHECKS beyond the malware scan: the reports must still lead with them.
+
+# A second UID 0 account left out: it sinks back among the highs, unmarked.
+run_case "intrusion/uid0-dropped" 1 \
+    '    users.uid0_found' \
+    '    '

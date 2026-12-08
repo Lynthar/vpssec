@@ -17,6 +17,9 @@ UPDATE_APT_MAIN_CONF="/etc/apt/apt.conf"
 # behind pending security updates escalates them to high.
 UPDATE_INDEX_STALE_DAYS=30
 
+# distro-info-data's release tables, <ID>.csv; a variable so a test can supply its own.
+UPDATE_DISTRO_INFO_DIR="/usr/share/distro-info"
+
 # --- Update Helper Functions ---
 
 # There is deliberately no local lock / count / index-age / reboot predicate
@@ -65,6 +68,9 @@ update_audit() {
     # Check available updates
     print_item "$(i18n 'update.check_updates')"
     _update_audit_available
+
+    # Whether the release is still in security support; it names its own line
+    _update_audit_release
 
     # Check unattended-upgrades
     print_item "$(i18n 'update.check_unattended')"
@@ -168,10 +174,18 @@ _update_audit_available() {
                 desc="$(i18n 'update.index_age_desc' "days=$age")"
             print_ok "$(i18n 'update.no_updates')"
         fi
+    elif (( security_count == 0 && src == 0 )) && [[ -n "$age" ]] && (( age <= UPDATE_INDEX_STALE_DAYS )); then
+        # A zero that vouches: a security channel covers the pending updates (apt's
+        # suite asked above; dnf answers -1 without one) and the index is current.
+        check_emit "update.routine_updates_available" low failed \
+            title="$(i18n 'update.routine_updates_available' "count=$update_count")" \
+            desc="$(i18n 'update.routine_updates_available_desc' "days=$age")" \
+            suggestion="$(i18n 'update.updates_available_suggestion')"
+        print_severity "low" "$(i18n 'update.routine_updates_available' "count=$update_count")"
     else
-        # low for routine packages, medium once security updates are pending,
-        # high when the index is also stale — the lag IS the finding.
-        # A negative count means no security channel, so no escalation.
+        # low when no security update is counted but that zero cannot vouch, medium
+        # once security updates are pending, high when the index is also stale — the
+        # lag IS the finding. A negative count means no security channel: no escalation.
         local severity="low"
         local fix_id=""
         local sec_desc=""
@@ -202,6 +216,85 @@ _update_audit_available() {
 }
 
 # (No local index-age duplicate here either — ask distro.sh.)
+
+# Today, written as the release tables write their dates.
+_update_today() {
+    date +%F
+}
+
+# The named columns ($3...) of series $2's row in a distro-info-data table ($1),
+# \x1f-separated: found by the header, empty past a short row's end, quotes around
+# a field dropped. Nothing when the table or the row is missing.
+_update_release_row() {
+    local table="$1" series="$2"
+    shift 2
+    [[ -r "$table" && -n "$series" ]] || return 0
+    SERIES="$series" COLS="$*" awk -F, -v S=$'\x1f' '
+        { for (i = 1; i <= NF; i++) gsub(/^"|"$/, "", $i) }
+        NR == 1 { for (i = 1; i <= NF; i++) col[$i] = i; next }
+        ("series" in col) && $(col["series"]) == ENVIRON["SERIES"] {
+            n = split(ENVIRON["COLS"], want, " ")
+            for (i = 1; i <= n; i++) printf "%s%s", ((want[i] in col) ? $(col[want[i]]) : ""), (i < n ? S : "\n")
+            exit
+        }' "$table"
+}
+
+# Where this release stands in its security support: Debian's regular support to eol,
+# then LTS to eol-lts; Ubuntu's standard support to eol (eol-server where set), then
+# ESM to eol-esm. A date is its phase's last day, as python3-distro-info reads it.
+_update_audit_release() {
+    local -a cols
+    case "${VPSSEC_DISTRO_ID:-}" in
+        debian) cols=(version eol eol-lts) ;;
+        ubuntu) cols=(version eol eol-esm eol-server) ;;
+        *) return 0 ;;
+    esac
+    local series version end ext server today release date_re='^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+    series=$(_distro_osrelease_field VERSION_CODENAME)
+    IFS=$'\x1f' read -r version end ext server \
+        <<<"$(_update_release_row "$UPDATE_DISTRO_INFO_DIR/$VPSSEC_DISTRO_ID.csv" "$series" "${cols[@]}")"
+    [[ "$server" =~ $date_re ]] && end="$server"
+    [[ "$end" =~ $date_re ]] || end=""
+    [[ "$ext" =~ $date_re ]] || ext=""
+    # No table, no row for this series, or no end date (testing, sid): no claim.
+    if [[ -z "$end" ]]; then
+        log_info "Release support: no end date for '$series' in $UPDATE_DISTRO_INFO_DIR"
+        return 0
+    fi
+    print_item "$(i18n 'update.check_release')"
+
+    release="${VPSSEC_DISTRO_ID^} $version ($series)"
+    today=$(_update_today)
+    today=${today//-/}
+    if (( today <= ${end//-/} )); then
+        check_emit "update.release_supported" low passed \
+            title="$(i18n 'update.release_supported' "release=$release")" \
+            desc="$(i18n 'update.release_supported_desc' "date=$end")"
+        print_ok "$(i18n 'update.release_supported' "release=$release")"
+    elif [[ -n "$ext" && "$VPSSEC_DISTRO_ID" == debian ]] && (( today <= ${ext//-/} )); then
+        # LTS ships through the same security suite, so a host keeps getting it.
+        check_emit "update.release_eol" low failed \
+            title="$(i18n 'update.release_lts' "release=$release")" \
+            desc="$(i18n 'update.release_lts_desc' "end=$end" "ext=$ext")" \
+            suggestion="$(i18n 'update.release_upgrade_before' "date=$ext")"
+        print_severity "low" "$(i18n 'update.release_lts' "release=$release")"
+    elif [[ -n "$ext" ]] && (( today <= ${ext//-/} )); then
+        # ESM needs an Ubuntu Pro attachment, which a host does not have by default.
+        check_emit "update.release_eol" medium failed \
+            title="$(i18n 'update.release_esm' "release=$release")" \
+            desc="$(i18n 'update.release_esm_desc' "end=$end" "ext=$ext")" \
+            suggestion="$(i18n 'update.release_esm_fix')"
+        print_severity "medium" "$(i18n 'update.release_esm' "release=$release")"
+    else
+        local why='update.release_eol_desc_debian'
+        [[ "$VPSSEC_DISTRO_ID" == ubuntu ]] && why='update.release_eol_desc_ubuntu'
+        check_emit "update.release_eol" high failed \
+            title="$(i18n 'update.release_eol' "release=$release")" \
+            desc="$(i18n "$why" "date=${ext:-$end}")" \
+            suggestion="$(i18n 'update.release_upgrade')"
+        print_severity "high" "$(i18n 'update.release_eol' "release=$release")"
+    fi
+}
 
 _update_audit_unattended() {
     local status

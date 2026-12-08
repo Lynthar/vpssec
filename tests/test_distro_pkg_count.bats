@@ -285,6 +285,83 @@ SH
     [ -z "$output" ]
 }
 
+# dnf as on CentOS Stream 9 with EPEL, recorded 2026-12-08: check-update lists 14
+# baseos and 2 epel updates, --security none. --security reads updateinfo, which only
+# epel publishes. A repository's metadata is cached as <repo id>-<hash>/repodata.
+_dnf_stream_epel() {
+    VPSSEC_PKG_MGR=dnf
+    DISTRO_DNF_CACHE="$BATS_TEST_TMPDIR/dnf-cache"
+    _vpssec_stub_script dnf <<SH
+case " \$* " in
+    *" check-update --security "*) exit 0 ;;
+    *" check-update "*) cat '$(_vpssec_repo_root)/tests/fixtures/dnf-check-update-centos-stream9-epel.txt'; exit 100 ;;
+esac
+exit 1
+SH
+}
+
+# Cache the recorded repomd.xml tests/fixtures/dnf-repomd-$2.xml as repository dir $1.
+_dnf_cached() {
+    mkdir -p "$DISTRO_DNF_CACHE/$1/repodata"
+    cp "$(_vpssec_repo_root)/tests/fixtures/dnf-repomd-$2.xml" "$DISTRO_DNF_CACHE/$1/repodata/repomd.xml"
+}
+
+@test "dnf: zero from repositories that publish no updateinfo is no security channel" {
+    # CentOS Stream's own repositories carry none; epel's does, and must not vouch for them.
+    _dnf_stream_epel
+    _dnf_cached baseos-17d5c38ec23b79da baseos-centos-stream9
+    _dnf_cached epel-21ce1e0cf71f4502 epel-el9
+    run pkg_security_update_count
+    [ "$status" -eq 0 ]
+    [ "$output" = "-1" ]
+}
+
+@test "dnf: zero vouches when every pending update's repository publishes updateinfo" {
+    _dnf_stream_epel
+    _dnf_cached baseos-48c60d2c66d6f6e7 baseos-rocky9
+    _dnf_cached epel-21ce1e0cf71f4502 epel-el9
+    run pkg_security_update_count
+    [ "$status" -eq 0 ]
+    [ "$output" = "0" ]
+}
+
+@test "dnf: a repository's cache is its id whole, not every id it prefixes" {
+    _dnf_stream_epel
+    _dnf_cached baseos-48c60d2c66d6f6e7 baseos-rocky9
+    _dnf_cached epel-21ce1e0cf71f4502 baseos-centos-stream9
+    _dnf_cached epel-next-d62ae1eba584499a epel-el9
+    run pkg_security_update_count
+    [ "$output" = "-1" ]
+}
+
+@test "dnf: a pending update's repository with nothing cached cannot vouch" {
+    _dnf_stream_epel
+    _dnf_cached baseos-48c60d2c66d6f6e7 baseos-rocky9
+    run pkg_security_update_count
+    [ "$output" = "-1" ]
+}
+
+@test "dnf: nothing pending is zero security updates, from any repository" {
+    VPSSEC_PKG_MGR=dnf
+    DISTRO_DNF_CACHE="$BATS_TEST_TMPDIR/dnf-cache"
+    _dnf_cached baseos-17d5c38ec23b79da baseos-centos-stream9
+    _vpssec_stub dnf 0
+    run pkg_security_update_count
+    [ "$status" -eq 0 ]
+    [ "$output" = "0" ]
+}
+
+@test "dnf: a listing that fails while vouching for zero is a failure" {
+    VPSSEC_PKG_MGR=dnf
+    _vpssec_stub_script dnf <<'SH'
+case " $* " in *" check-update --security "*) exit 0 ;; esac
+exit 1
+SH
+    run pkg_security_update_count
+    [ "$status" -ne 0 ]
+    [ -z "$output" ]
+}
+
 # ---- how old the apt index is -------------------------------------------
 
 # apt sets a list file's mtime to the archive's publish time, so they say when the
@@ -341,4 +418,15 @@ _apt_index() {
     run pkg_index_age_days
     [ "$status" -eq 0 ]
     [ -z "$output" ]
+}
+
+@test "index age: dnf's is its newest cached repomd.xml" {
+    VPSSEC_PKG_MGR=dnf
+    DISTRO_DNF_CACHE="$BATS_TEST_TMPDIR/dnf-cache"
+    _dnf_cached baseos-48c60d2c66d6f6e7 baseos-rocky9
+    _dnf_cached epel-21ce1e0cf71f4502 epel-el9
+    touch -d '9 days ago' "$DISTRO_DNF_CACHE"/baseos-*/repodata/repomd.xml
+    touch -d '4 days ago' "$DISTRO_DNF_CACHE"/epel-*/repodata/repomd.xml
+    run pkg_index_age_days
+    [ "$output" = "4" ]
 }

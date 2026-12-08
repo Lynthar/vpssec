@@ -341,9 +341,9 @@ _md_groups_json() {
     printf ']'
 }
 
-# The intrusion indicators, unscored, or else malware.clean with the limits of its
-# verdict (it is withheld beside any finding): the report's first section. Nothing
-# when the malware scan reached neither.
+# The intrusion indicators, and malware.clean with the limits of its verdict (the scan
+# withholds it beside a finding of its own): the report's first section. Nothing when
+# there is neither.
 _md_intrusion() {
     echo "$1" | jq -r \
         --argjson intr "$(intrusion_ids_json)" \

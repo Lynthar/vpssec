@@ -60,3 +60,41 @@ run_case "nnp/first-wins" 1 \
 run_case "nnp/unset-unnamed" 1 \
     '        [[ -n "$unset" ]] && desc=$(i18n '"'"'docker.no_new_privileges_unset_desc'"'"' "list=${unset//$'"'"'\n'"'"'/, }")' \
     '        :'
+
+# What containers hold of the host: emitted under another id, graded one fixed way, a read-only
+# socket missed, a read-only / or pid=host graded high, pid=host unread, RW read from Mode.
+run_case "host-control/wrong-id" 1 \
+    '        check_emit "docker.host_control_containers" "$severity" failed \' \
+    '        check_emit "docker.privileged_containers" "$severity" failed \'
+
+run_case "host-control/always-medium" 1 \
+    '        check_emit "docker.host_control_containers" "$severity" failed \' \
+    '        check_emit "docker.host_control_containers" medium failed \'
+
+run_case "host-control/always-high" 1 \
+    '        check_emit "docker.host_control_containers" "$severity" failed \' \
+    '        check_emit "docker.host_control_containers" high failed \'
+
+run_case "host-control/read-only-socket-missed" 1 \
+    '            | [$m[] | select(.Source | IN("/var/run/docker.sock", "/run/docker.sock", "/var/run", "/run")) | .Source]' \
+    '            | [$m[] | select(.RW and (.Source | IN("/var/run/docker.sock", "/run/docker.sock", "/var/run", "/run"))) | .Source]'
+
+run_case "host-control/read-only-root-high" 1 \
+    '            | (if any(. != "pid=host" and . != "/:ro") then "high" else "medium" end)' \
+    '            | (if any(. != "pid=host") then "high" else "medium" end)'
+
+run_case "host-control/pid-host-high" 1 \
+    '            | (if any(. != "pid=host" and . != "/:ro") then "high" else "medium" end)' \
+    '            | (if any(. != "/:ro") then "high" else "medium" end)'
+
+run_case "host-control/pid-host-unread" 1 \
+    '              + (if $c.HostConfig.PidMode == "host" then ["pid=host"] else [] end)' \
+    '              + []'
+
+run_case "host-control/rw-read-from-mode" 1 \
+    '              + [$m[] | select(.Source == "/") | if .RW then "/:rw" else "/:ro" end]' \
+    '              + [$m[] | select(.Source == "/") | if .Mode == "rw" then "/:rw" else "/:ro" end]'
+
+run_case "no-host-control/severity-info" 1 \
+    '        check_emit "docker.no_host_control" low passed' \
+    '        check_emit "docker.no_host_control" info passed'

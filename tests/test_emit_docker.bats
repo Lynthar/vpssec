@@ -28,17 +28,19 @@ setup() {
 }
 
 # Running container $1 named $2, main process pid $3, as `docker inspect $1` prints it after
-# the jq edit $4; `docker ps --format {{.Ports}}` shows it as $5. Later calls edit it again.
+# the jq edit $4; `docker ps --format {{.Names}}\t{{.Ports}}` shows its ports as $5. Later calls
+# edit it again.
 _ctr() {
     local f="$CTR_DIR/$1.json"
     [[ -f "$f" ]] || jq -n --arg id "$1" --arg n "/$2" --argjson pid "${3:-0}" '[{
         Id: $id, Name: $n, State: {Status: "running", Running: true, Pid: $pid},
         Config: {User: "", Image: "app:latest",
                  Env: ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"]},
-        HostConfig: {Privileged: false, CapAdd: null, SecurityOpt: null,
+        Mounts: [],
+        HostConfig: {Privileged: false, CapAdd: null, SecurityOpt: null, PidMode: "",
                      NetworkMode: "shop_default", Memory: 0}}]' > "$f"
     jq "map($4)" "$f" > "$f.new" && mv "$f.new" "$f"
-    [[ -z "${5+set}" ]] || printf '%s\n' "$5" > "$CTR_DIR/$1.ports"
+    [[ -z "${5+set}" ]] || printf '%s\t%s\n' "$2" "$5" > "$CTR_DIR/$1.ports"
 }
 
 # A Docker 29.1 CLI and daemon at their defaults (SecurityOptions as the daemon prints
@@ -110,6 +112,7 @@ _expect() {
         'docker.no_env_secrets passed low' \
         'docker.no_exposed_ports passed low' \
         'docker.no_extra_caps passed low' \
+        'docker.no_host_control passed low' \
         'docker.no_host_network passed low' \
         'docker.no_privileged passed low' \
         'docker.no_seccomp_unconfined passed low' \
@@ -124,10 +127,48 @@ _expect() {
         'docker.no_env_secrets passed low' \
         'docker.no_exposed_ports passed low' \
         'docker.no_extra_caps passed low' \
+        'docker.no_host_control passed low' \
         'docker.no_host_network passed low' \
         'docker.no_seccomp_unconfined passed low' \
         'docker.privileged_containers failed high' \
         'docker.some_root_containers failed low')" ]
+}
+
+# The containers' checks below, the host-control pass replaced by finding $1.
+_host_control_found() {
+    local -a want
+    mapfile -t want < <(printf '%s\n' "${_CONTAINERS_CLEAN[@]}" | grep -vx 'docker.no_host_control passed low')
+    _expect "${want[@]}" "$1"
+}
+
+@test "docker: the Docker socket mounted into a container, read-only too, is a high finding" {
+    # As Docker 29.8.2 recorded -v /var/run/docker.sock:/var/run/docker.sock:ro.
+    _ctr 4f1a2b3c5d6e proxy 325596 '.Mounts = [{Type: "bind", Source: "/var/run/docker.sock",
+        Destination: "/var/run/docker.sock", Mode: "ro", RW: false, Propagation: "rprivate"}]'
+    _audit
+    [ "$(_vpssec_emitted docker.)" = "$(_host_control_found 'docker.host_control_containers failed high')" ]
+}
+
+@test "docker: the host's / mounted writable into a container is a high finding" {
+    # As Docker 29.8.2 recorded -v /:/host.
+    _ctr 7b8c9d0e1f2a app 325675 '.Mounts = [{Type: "bind", Source: "/", Destination: "/host",
+        Mode: "", RW: true, Propagation: "rslave"}]'
+    _audit
+    [ "$(_vpssec_emitted docker.)" = "$(_host_control_found 'docker.host_control_containers failed high')" ]
+}
+
+@test "docker: the host's / mounted read-only into a container is a medium finding" {
+    # As Docker 29.8.2 recorded -v /:/host:ro.
+    _ctr 7b8c9d0e1f2a app 325675 '.Mounts = [{Type: "bind", Source: "/", Destination: "/host",
+        Mode: "ro", RW: false, Propagation: "rslave"}]'
+    _audit
+    [ "$(_vpssec_emitted docker.)" = "$(_host_control_found 'docker.host_control_containers failed medium')" ]
+}
+
+@test "docker: a container in the host's PID namespace is a medium finding" {
+    _ctr a1b2c3d4e5f6 redis 325509 '.HostConfig.PidMode = "host"'
+    _audit
+    [ "$(_vpssec_emitted docker.)" = "$(_host_control_found 'docker.host_control_containers failed medium')" ]
 }
 
 @test "docker: a container on the host's network is a medium failure" {
@@ -140,6 +181,7 @@ _expect() {
         'docker.no_env_secrets passed low' \
         'docker.no_exposed_ports passed low' \
         'docker.no_extra_caps passed low' \
+        'docker.no_host_control passed low' \
         'docker.no_privileged passed low' \
         'docker.no_seccomp_unconfined passed low' \
         'docker.some_root_containers failed low')" ]
@@ -154,6 +196,7 @@ _expect() {
         'docker.no_env_secrets passed low' \
         'docker.no_exposed_ports passed low' \
         'docker.no_extra_caps passed low' \
+        'docker.no_host_control passed low' \
         'docker.no_host_network passed low' \
         'docker.no_privileged passed low' \
         'docker.no_seccomp_unconfined passed low' \
@@ -167,6 +210,7 @@ _CONTAINERS_CLEAN=(
     'docker.no_env_secrets passed low'
     'docker.no_exposed_ports passed low'
     'docker.no_extra_caps passed low'
+    'docker.no_host_control passed low'
     'docker.no_host_network passed low'
     'docker.no_privileged passed low'
     'docker.no_seccomp_unconfined passed low'

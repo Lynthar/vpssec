@@ -43,10 +43,23 @@ run_case "emit-ufw/web-ports-reviewed" 1 \
 
 # MySQL open to anywhere graded medium instead of high.
 run_case "emit-ufw/mysql-not-high" 1 \
-    '            grep -qE "(MySQL|PostgreSQL|Redis|MongoDB|Elasticsearch|Docker)" <<<"$sensitive" && severity=high' \
-    '            grep -qE "(PostgreSQL|Redis|MongoDB|Elasticsearch|Docker)" <<<"$sensitive" && severity=high'
+    '        grep -qE "(MySQL|PostgreSQL|Redis|MongoDB|Elasticsearch|Docker)" <<<"$sensitive" && severity=high' \
+    '        grep -qE "(PostgreSQL|Redis|MongoDB|Elasticsearch|Docker)" <<<"$sensitive" && severity=high'
 
 # MySQL's port missing from the sensitive table: 3306 is only listed for review.
 run_case "emit-ufw/mysql-port-not-sensitive" 1 \
     '        "3306:MySQL"' \
     '        "13306:MySQL"'
+
+# Only ports to review: scored as a permissive rule, graded up, or reported twice.
+run_case "emit-ufw/review-as-permissive" 1 \
+    '            check_emit "ufw.rules_to_review" low failed \' \
+    '            check_emit "ufw.permissive_rules" low failed \'
+
+run_case "emit-ufw/review-graded-medium" 1 \
+    '            check_emit "ufw.rules_to_review" low failed \' \
+    '            check_emit "ufw.rules_to_review" medium failed \'
+
+run_case "emit-ufw/review-falls-through" 2 \
+    '            return 0' \
+    '            :'

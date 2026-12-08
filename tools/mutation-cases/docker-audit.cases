@@ -7,13 +7,80 @@
 # The CLI merges adjacent published ports into one range; a port pattern that
 # takes single numbers only drops the range, and with it the whole finding.
 run_case "ports/range-dropped" 1 \
-    '            if (port ~ /^[0-9]+(-[0-9]+)?$/) print port' \
-    '            if (port ~ /^[0-9]+$/) print port'
+    '                if (port !~ /^[0-9]+(-[0-9]+)?$/) continue' \
+    '                if (port !~ /^[0-9]+$/) continue'
 
 # Without the range in the address strip, a loopback range reads as public.
 run_case "ports/loopback-range-public" 1 \
-    '            addr = hp; sub(/:[0-9]+(-[0-9]+)?$/, "", addr); gsub(/[][]/, "", addr)' \
-    '            addr = hp; sub(/:[0-9]+$/, "", addr); gsub(/[][]/, "", addr)'
+    '                addr = hp; sub(/:[0-9]+(-[0-9]+)?$/, "", addr); gsub(/[][]/, "", addr)' \
+    '                addr = hp; sub(/:[0-9]+$/, "", addr); gsub(/[][]/, "", addr)'
+
+# A port bound to one address listed without it; the IPv6 wildcard taken for one address.
+run_case "ports/address-dropped" 1 \
+    '                if (addr != "" && addr != "0.0.0.0" && addr != "::")' \
+    '                if (0)'
+
+run_case "ports/v6-wildcard-as-address" 1 \
+    '                if (addr != "" && addr != "0.0.0.0" && addr != "::")' \
+    '                if (addr != "" && addr != "0.0.0.0")'
+
+run_case "ports/v6-address-unbracketed" 1 \
+    '                    port = (addr ~ /:/) ? "[" addr "]:" port : addr ":" port' \
+    '                    port = addr ":" port'
+
+# Each family's binding of a port listed again.
+run_case "ports/families-listed-twice" 1 \
+    '                if (!(($1, port) in seen)) { seen[$1, port] = 1; print $1 "\t" port }' \
+    '                print $1 "\t" port'
+
+# Each port its own entry, its container named again.
+run_case "ports/container-not-grouped" 1 \
+    '            !($1 in at) { order[++n] = $1; at[$1] = $2; next }' \
+    '            { order[++n] = $1; at[$1] = $2; next }'
+
+# What ufw makes of the ports: not said under ufw, said without it, iptables false
+# not read, DOCKER-USER's rules unsaid, its bare RETURN or its -N line taken for rules.
+run_case "ufw-note/never-said" 1 \
+    '    [[ "$(fw_backend 2>/dev/null)" == ufw ]] || return 0' \
+    '    return 0'
+
+run_case "ufw-note/said-without-ufw" 1 \
+    '    [[ "$(fw_backend 2>/dev/null)" == ufw ]] || return 0' \
+    '    :'
+
+run_case "ufw-note/iptables-false-ignored" 1 \
+    '    if _docker_configured_setting iptables false; then' \
+    '    if false; then'
+
+run_case "ufw-note/docker-user-unsaid" 1 \
+    '    if _docker_user_rules; then printf '"'"' %s'"'"' "$(i18n '"'"'docker.exposed_ports_docker_user'"'"')"; fi' \
+    '    :'
+
+run_case "ufw-note/bare-return-is-a-rule" 1 \
+    '    awk '"'"'$1 == "-A" && $0 != "-A DOCKER-USER -j RETURN" { f = 1 } END { exit !f }'"'"' <<<"$out"' \
+    '    awk '"'"'$1 == "-A" { f = 1 } END { exit !f }'"'"' <<<"$out"'
+
+run_case "ufw-note/chain-line-is-a-rule" 1 \
+    '    awk '"'"'$1 == "-A" && $0 != "-A DOCKER-USER -j RETURN" { f = 1 } END { exit !f }'"'"' <<<"$out"' \
+    '    awk '"'"'$0 != "-A DOCKER-USER -j RETURN" { f = 1 } END { exit !f }'"'"' <<<"$out"'
+
+# What each container holds of the host: its name as inspect spells it, the socket's
+# other path missed, a whole /run missed, and the grade taken from the first container alone.
+run_case "host-control/name-slash-kept" 1 \
+    '              + "\t" + ($c.Name | ltrimstr("/")) + ": " + join(", ")'"'"'' \
+    '              + "\t" + $c.Name + ": " + join(", ")'"'"''
+
+run_case "host-control/run-socket-missed" 1 \
+    '            | [$m[] | select(.Source | IN("/var/run/docker.sock", "/run/docker.sock", "/var/run", "/run")) | .Source]' \
+    '            | [$m[] | select(.Source | IN("/var/run/docker.sock", "/var/run", "/run")) | .Source]'
+
+run_case "host-control/run-dir-missed" 1 \
+    '            | [$m[] | select(.Source | IN("/var/run/docker.sock", "/run/docker.sock", "/var/run", "/run")) | .Source]' \
+    '            | [$m[] | select(.Source | IN("/var/run/docker.sock", "/run/docker.sock")) | .Source]'
+
+run_case "host-control/graded-by-first" 1 \
+    '        if grep -q '"'"'^high'"'"' <<<"$found"; then severity=high; fi' \
+    '        if head -1 <<<"$found" | grep -q '"'"'^high'"'"'; then severity=high; fi'
 
 # A symlink's own mode is 777; the socket behind it is what callers reach.
 run_case "sock/link-mode-read" 1 \
@@ -116,7 +183,7 @@ run_case "stall/no-finding" 1 \
     '        check_emit "docker.query_incomplete" info failed \' \
     '        : \'
 
-# Occurrence 2 is the privileged check's; 1 is the published-ports one.
+# Occurrence 1 is the published-ports check's, 2 the privileged one, 3 host control.
 run_case "stall/ports-passed-anyway" 1 \
     '    elif ! _docker_query_failed; then' \
     '    else'
@@ -125,7 +192,11 @@ run_case "stall/privileged-passed-anyway" 2 \
     '    elif ! _docker_query_failed; then' \
     '    else'
 
-run_case "stall/memory-passed-anyway" 9 \
+run_case "stall/host-control-passed-anyway" 3 \
+    '    elif ! _docker_query_failed; then' \
+    '    else'
+
+run_case "stall/memory-passed-anyway" 10 \
     '    elif ! _docker_query_failed; then' \
     '    else'
 
@@ -149,7 +220,7 @@ run_case "env/sample-not-capped" 1 \
     '        local sample; sample=$hits'
 
 # docker info is userns's only source: after a stall, grep matching nothing is no answer.
-run_case "userns/stall-reads-as-off" 6 \
+run_case "userns/stall-reads-as-off" 7 \
     '    elif ! _docker_query_failed; then' \
     '    else'
 

@@ -58,7 +58,9 @@ same reasons will likewise exit 1 instead of 0.
   `checks[]` carries `scored`: whether it counts toward this run's score
   (it can depend on `--strict` and on what is installed). A failed check
   that is a sign the host may already be compromised also carries
-  `intrusion_indicator: true`; those never count toward the score.
+  `intrusion_indicator: true`. The marker does not decide `scored`: the
+  malware scan's heuristic hits never count toward the score, while a
+  definite finding such as a second UID 0 account keeps counting.
 - **`reports/summary.sarif`** is SARIF 2.1.0, kept valid against the
   official schema. Intrusion indicators come first among its results, and
   they and their rules carry the tag `intrusion-indicator`.

@@ -20,3 +20,50 @@ run_case "lock/verdict-inverted" 1 \
 run_case "lock/available-recorded-failed" 1 \
     '        check_emit "update.apt_available" low passed' \
     '        check_emit "update.apt_available" low failed'
+
+# Pending updates none of which is a security fix: the routine id, its severity
+# and status, and each condition that lets a zero security count vouch for them.
+run_case "available/routine-regraded" 1 \
+    '        check_emit "update.routine_updates_available" low failed \' \
+    '        check_emit "update.routine_updates_available" info failed \'
+
+run_case "available/routine-recorded-passed" 1 \
+    '        check_emit "update.routine_updates_available" low failed \' \
+    '        check_emit "update.routine_updates_available" low passed \'
+
+run_case "available/routine-as-scored-id" 1 \
+    '        check_emit "update.routine_updates_available" low failed \' \
+    '        check_emit "update.updates_available" low failed \'
+
+run_case "available/routine-never" 1 \
+    '    elif (( security_count == 0 && src == 0 )) && [[ -n "$age" ]] && (( age <= UPDATE_INDEX_STALE_DAYS )); then' \
+    '    elif false; then'
+
+run_case "available/routine-without-channel" 1 \
+    '    elif (( security_count == 0 && src == 0 )) && [[ -n "$age" ]] && (( age <= UPDATE_INDEX_STALE_DAYS )); then' \
+    '    elif (( security_count <= 0 && src == 0 )) && [[ -n "$age" ]] && (( age <= UPDATE_INDEX_STALE_DAYS )); then'
+
+run_case "available/routine-without-suite" 1 \
+    '    elif (( security_count == 0 && src == 0 )) && [[ -n "$age" ]] && (( age <= UPDATE_INDEX_STALE_DAYS )); then' \
+    '    elif (( security_count == 0 )) && [[ -n "$age" ]] && (( age <= UPDATE_INDEX_STALE_DAYS )); then'
+
+run_case "available/routine-unrefreshed-index" 1 \
+    '    elif (( security_count == 0 && src == 0 )) && [[ -n "$age" ]] && (( age <= UPDATE_INDEX_STALE_DAYS )); then' \
+    '    elif (( security_count == 0 && src == 0 )) && (( age <= UPDATE_INDEX_STALE_DAYS )); then'
+
+run_case "available/routine-stale-index" 1 \
+    '    elif (( security_count == 0 && src == 0 )) && [[ -n "$age" ]] && (( age <= UPDATE_INDEX_STALE_DAYS )); then' \
+    '    elif (( security_count == 0 && src == 0 )) && [[ -n "$age" ]]; then'
+
+run_case "available/routine-stale-limit-off-by-one" 1 \
+    '    elif (( security_count == 0 && src == 0 )) && [[ -n "$age" ]] && (( age <= UPDATE_INDEX_STALE_DAYS )); then' \
+    '    elif (( security_count == 0 && src == 0 )) && [[ -n "$age" ]] && (( age < UPDATE_INDEX_STALE_DAYS )); then'
+
+# A pending security update is medium, and high on a stale index.
+run_case "available/security-not-medium" 1 \
+    '            severity="medium"' \
+    '            severity="low"'
+
+run_case "available/stale-security-not-high" 1 \
+    '                severity="high"' \
+    '                severity="medium"'

@@ -141,6 +141,7 @@ declare -gA FIX_RISKY=(
 declare -gA FIX_ALERT_ONLY=(
     # Require manual review and decision
     ["docker.privileged_containers"]="Container configuration requires manual review"
+    ["docker.host_control_containers"]="Mounts and namespaces are fixed when a container is created; vpssec will not recreate running containers"
     ["docker.exposed_ports"]="Port exposure is an architecture decision"
     ["docker.all_root_containers"]="Container user requires Dockerfile changes"
     ["docker.some_root_containers"]="Container user requires Dockerfile changes"
@@ -230,6 +231,7 @@ declare -gA FIX_ALERT_ONLY=(
     ["ssh.no_access_control"]="Restrict access with AllowUsers/AllowGroups manually (wrong values can lock you out)"
     ["filesystem.dangerous_caps"]="Review file capabilities; remove if not needed"
     ["ufw.permissive_rules"]="Review and tighten overly-permissive firewall rules manually"
+    ["ufw.rules_to_review"]="Which ports this host should offer to anyone is the operator's call; vpssec closes none of them"
     ["users.nopasswd_sudo"]="Review NOPASSWD sudoers entries manually (do not auto-modify sudoers)"
 )
 
@@ -320,9 +322,9 @@ get_fix_verify() {
     echo "${FIX_VERIFY[$fix_id]:-}"
 }
 
-# --- Score categories. The score measures configuration posture, so heuristic
-# IOCs, tool prerequisites and operator preferences are info (shown, never
-# scored). An unlisted id scores as info; a test lists every emitted id ---
+# --- Score categories. A finding scores only if it is security posture the operator can
+# clear on this host and it stays until they do: heuristic IOCs, inventories, states that
+# pass on their own, routine upkeep, prerequisites and preferences are info. Unlisted = info ---
 
 declare -gA CHECK_SCORE_CATEGORY=(
     # === SSH Module - required (core security) ===
@@ -382,6 +384,8 @@ declare -gA CHECK_SCORE_CATEGORY=(
     ["ufw.no_ssh_rule"]="recommended"
     ["ufw.permissive_rules"]="recommended"
     ["ufw.rules_ok"]="recommended"
+    # Open to anywhere, no sensitive port among them: often what the host exists to serve.
+    ["ufw.rules_to_review"]="info"
 
     # === Fail2ban Module - recommended ===
     ["fail2ban.not_installed"]="recommended"
@@ -415,6 +419,12 @@ declare -gA CHECK_SCORE_CATEGORY=(
     ["update.no_security_source"]="info"   # a fact about the sources beside the count, not scored
     ["update.no_updates"]="required"
     ["update.updates_available"]="required"
+    # Pending updates none of which is a security fix: they come and go with no change
+    # to the host's configuration, and Ubuntu's default unattended-upgrades leaves them.
+    ["update.routine_updates_available"]="info"
+    # The release's support phase: a date on a calendar, not a configuration.
+    ["update.release_supported"]="info"
+    ["update.release_eol"]="info"
     ["update.unattended_enabled"]="recommended"
     ["update.unattended_disabled"]="recommended"
     ["update.unattended_not_installed"]="recommended"
@@ -432,6 +442,9 @@ declare -gA CHECK_SCORE_CATEGORY=(
     ["docker.no_exposed_ports"]="conditional"
     ["docker.privileged_containers"]="conditional"
     ["docker.no_privileged"]="conditional"
+    # What running containers hold of the host: listed, never scored.
+    ["docker.host_control_containers"]="info"
+    ["docker.no_host_control"]="info"
     ["docker.containers_with_caps"]="conditional"
     ["docker.no_extra_caps"]="conditional"
     ["docker.sock_perms_loose"]="conditional"
@@ -649,7 +662,7 @@ declare -gA CHECK_SCORE_CATEGORY=(
     # === Timezone Module ===
     ["timezone.configured"]="info"
     ["timezone.ntp_synced"]="recommended"
-    ["timezone.ntp_not_synced"]="recommended"
+    ["timezone.ntp_not_synced"]="info"         # normal minutes after boot, or in a container
     ["timezone.ntp_disabled"]="recommended"
     ["timezone.ntp_state_unknown"]="info"       # not measured: no score either way
 
@@ -759,9 +772,9 @@ declare -gA CHECK_SCORE_CATEGORY=(
     ["update.reboot_state_unknown"]="info"    # not measured: no score either way
 )
 
-# Intrusion indicators: the malware findings saying this host may already be
-# compromised. Reports list them ahead of everything; the scan's own states
-# (*_packaged, *_unreadable, procps_missing, scan_incomplete) are not among them.
+# Intrusion indicators: findings saying this host may already be compromised. Reports list
+# them ahead of everything; the malware scan's own states (*_packaged, *_unreadable,
+# procps_missing, scan_incomplete) are not among them. Category decides scoring, not this.
 declare -ga INTRUSION_CHECKS=(
     malware.hidden_processes malware.hidden_ports malware.ld_preload
     malware.ld_so_preload malware.suspicious_lkm malware.crypto_miner
@@ -769,6 +782,7 @@ declare -ga INTRUSION_CHECKS=(
     malware.webshell_phar malware.deleted_binary malware.memfd_execution
     malware.suspicious_path malware.reverse_shell malware.c2_connection
     malware.unusual_outbound
+    users.uid0_found
 )
 
 # INTRUSION_CHECKS as a JSON array for the reporting layer: once per document,

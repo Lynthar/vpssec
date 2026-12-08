@@ -101,3 +101,33 @@ run_case "index-age/list-files-dated" 1 \
 run_case "dnf/security-filter-dropped" 1 \
     '            n=$(_distro_dnf_update_count --security) || return 1' \
     '            n=$(_distro_dnf_update_count) || return 1'
+
+# A zero security count vouches only where every pending update's repository
+# publishes updateinfo, judged by that repository's own cache directory.
+run_case "dnf/zero-vouches-unasked" 1 \
+    '            if (( n == 0 )); then' \
+    '            if false; then'
+
+run_case "dnf/uncovered-repo-vouches" 1 \
+    '                _distro_dnf_updateinfo_covers "$out" || n=-1' \
+    '                _distro_dnf_updateinfo_covers "$out" || true'
+
+run_case "dnf/listing-failure-vouches" 1 \
+    '                out=$(_distro_dnf_updates) || return 1' \
+    '                out=$(_distro_dnf_updates) || true'
+
+run_case "dnf/repo-id-prefix-matched" 1 \
+    '            [[ "${md%-*/repodata/repomd.xml}" == "$DISTRO_DNF_CACHE/$repo" ]] && mds+=("$md")' \
+    '            mds+=("$md")'
+
+run_case "dnf/updateinfo-not-read" 1 \
+    "        if (( \${#mds[@]} == 0 )) || ! grep -qs 'type=\"updateinfo\"' \"\${mds[@]}\"; then" \
+    "        if (( \${#mds[@]} == 0 )) || ! grep -qs 'type=\"primary\"' \"\${mds[@]}\"; then"
+
+run_case "dnf/empty-listing-read-as-a-repo" 1 \
+    "    done < <(awk 'NF && !seen[\$NF]++ { print \$NF }' <<<\"\$1\")" \
+    "    done < <(awk '!seen[\$NF]++ { print \$NF }' <<<\"\$1\")"
+
+run_case "index-age/dnf-cache-unread" 1 \
+    "            mtime=\$(_distro_newest_mtime find \"\$DISTRO_DNF_CACHE\" -maxdepth 3 -name 'repomd.xml')" \
+    "            mtime=\$(_distro_newest_mtime find \"\$DISTRO_DNF_CACHE\" -maxdepth 3 -name 'primary.xml')"

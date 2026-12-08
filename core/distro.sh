@@ -258,17 +258,44 @@ _distro_dnf_query() {
     return "$rc"
 }
 
-# Packages `check-update [args]` lists, or non-zero when the query failed. Its
-# rc 100 means "some" and is captured in an `if`, so set -e does not abort on
-# it. Only column-0 lines are packages; "Obsoleting Packages" ends the list.
-_distro_dnf_update_count() {
+# The package lines `check-update [args]` lists, "<name.arch> <version> <repo>", or
+# non-zero when the query failed. Its rc 100 means "some" and is captured in an `if`,
+# so set -e does not abort on it. Column-0 lines only; "Obsoleting Packages" ends them.
+_distro_dnf_updates() {
     local out rc=0
     if out=$(_distro_dnf_query check-update "$@" 2>/dev/null); then rc=0; else rc=$?; fi
     case "$rc" in
-        100) awk '/^Obsoleting Packages/{exit} /^[^[:space:]]/ && NF>=3 {c++} END{print c+0}' <<<"$out" ;;
-        0)   echo 0 ;;
+        100) awk '/^Obsoleting Packages/{exit} /^[^[:space:]]/ && NF>=3' <<<"$out" ;;
+        0)   ;;
         *)   return 1 ;;
     esac
+}
+
+# How many packages `check-update [args]` lists, or non-zero when the query failed.
+_distro_dnf_update_count() {
+    local list
+    list=$(_distro_dnf_updates "$@") || return 1
+    grep -c . <<<"$list" || true
+}
+
+# Where dnf caches each repository's metadata: <repo id>-<hash>/repodata/repomd.xml.
+DISTRO_DNF_CACHE="${DISTRO_DNF_CACHE:-/var/cache/dnf}"
+
+# Whether every repository in a check-update listing ($1) publishes updateinfo, the
+# metadata --security filters by, as its cached repomd.xml says. The id must match
+# whole: epel-* also globs epel-next's directory.
+_distro_dnf_updateinfo_covers() {
+    local repo md
+    local -a mds
+    while read -r repo; do
+        mds=()
+        for md in "$DISTRO_DNF_CACHE/$repo"-*/repodata/repomd.xml; do
+            [[ "${md%-*/repodata/repomd.xml}" == "$DISTRO_DNF_CACHE/$repo" ]] && mds+=("$md")
+        done
+        if (( ${#mds[@]} == 0 )) || ! grep -qs 'type="updateinfo"' "${mds[@]}"; then
+            return 1
+        fi
+    done < <(awk 'NF && !seen[$NF]++ { print $NF }' <<<"$1")
 }
 
 # Count of pending updates. Echoes an integer, or returns NON-ZERO AND PRINTS
@@ -302,9 +329,9 @@ pkg_update_count() {
     echo "${n:-0}"
 }
 
-# Count of pending SECURITY updates, or -1 where the distro has no security
-# channel (callers must treat <0 as not-applicable, never as zero).
-# Non-zero with no output means the query failed.
+# Count of pending SECURITY updates, or -1 where no security channel covers the
+# pending ones: pacman has none, nor a dnf repository without updateinfo. Callers
+# treat <0 as not-applicable, never as zero. Non-zero, no output: the query failed.
 pkg_security_update_count() {
     local n out
     case "$VPSSEC_PKG_MGR" in
@@ -316,6 +343,12 @@ pkg_security_update_count() {
             # Installed packages with a pending security update. Not updateinfo:
             # it names every package in an applicable advisory, installed or not.
             n=$(_distro_dnf_update_count --security) || return 1
+            # CentOS Stream's own repositories publish no updateinfo, so zero there
+            # says nothing about their updates.
+            if (( n == 0 )); then
+                out=$(_distro_dnf_updates) || return 1
+                _distro_dnf_updateinfo_covers "$out" || n=-1
+            fi
             ;;
         pacman)
             echo "-1"; return 0
@@ -376,7 +409,7 @@ pkg_index_age_days() {
             ;;
         dnf)
             # Newest cache metadata under the dnf cache tree.
-            mtime=$(_distro_newest_mtime find /var/cache/dnf -maxdepth 3 -name 'repomd.xml')
+            mtime=$(_distro_newest_mtime find "$DISTRO_DNF_CACHE" -maxdepth 3 -name 'repomd.xml')
             ;;
         pacman)
             [[ -d /var/lib/pacman/sync ]] && \

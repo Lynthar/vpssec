@@ -87,20 +87,20 @@ no); `--yes` and `--json-only` always write them.
 
 ## What it checks
 
-`vpssec audit` runs 331 checks across 21 modules:
+`vpssec audit` runs 337 checks across 21 modules:
 
 | Area | Checks | What it covers |
 |---|---|---|
-| System and kernel | 80 | `sysctl` network and memory settings and whether they survive a reboot, mount options, world-writable and SUID files, unattended upgrades, time sync, cron and `at` access |
+| System and kernel | 83 | `sysctl` network and memory settings and whether they survive a reboot, mount options, world-writable and SUID files, unattended upgrades, whether the release still gets security updates, time sync, cron and `at` access |
 | SSH and accounts | 59 | sshd config end to end, key vs password auth, root login, empty passwords, sudo rules, stale accounts |
-| Containers and web apps | 61 | Docker daemon exposure, privileged and `--net=host` containers, socket permissions, nginx TLS and headers, exposed admin paths |
+| Containers and web apps | 63 | Docker daemon exposure, published ports that bypass UFW, privileged and `--net=host` containers, containers that mount the Docker socket or the host's `/`, socket permissions, nginx TLS and headers, exposed admin paths |
 | Detection and logging | 50 | fail2ban jails, rootkit and suspicious-binary scans (listed first in every report, never scored), journald retention, log permissions, whether anything would actually alert you |
-| Network and firewall | 43 | UFW rules and default policy, listening sockets vs what you meant to expose, nginx reverse-proxy exposure, cloudflared tunnels |
+| Network and firewall | 44 | UFW rules and default policy, listening sockets vs what you meant to expose, nginx reverse-proxy exposure, cloudflared tunnels |
 | Baseline and ops | 38 | drift from the last run, cloud-init and provider metadata exposure, backup presence, dependency preflight |
 
 **vpssec can apply 46 fixes**, graded by how much impact they can have: 20
 apply straight away, 21 ask before applying, and 5 require you to type a
-confirmation. Another 68 kinds of finding come with advice only, for you to act
+confirmation. Another 70 kinds of finding come with advice only, for you to act
 on by hand.
 
 ## Configuration

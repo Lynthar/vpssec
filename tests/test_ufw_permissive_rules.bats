@@ -192,7 +192,7 @@ _severity() {
     [ "$(_severity)" = "medium" ]
 }
 
-@test "permissive rules: only rules to review is low" {
+@test "permissive rules: only rules to review are listed apart, low and unscored" {
     # The services a host exists for (XMPP, TURN) land here. Lines of the real
     # table above, without its rule for every port.
     _apps_host
@@ -200,7 +200,11 @@ _severity() {
         'Samba                      ALLOW       Anywhere                  ' \
         '203.0.113.10 8443/tcp      ALLOW       Anywhere                  ' \
         '60000:61000/udp            ALLOW       Anywhere                  '
-    [ "$(_severity)" = "low" ]
+    _ufw_audit_permissive_rules >/dev/null
+    [ "$(_vpssec_emitted ufw.)" = "ufw.rules_to_review failed low" ]
+    [ "${CHECK_SCORE_CATEGORY[ufw.rules_to_review]}" = info ]
+    [ "$(jq -r '.[] | select(.id == "ufw.rules_to_review") | .title' "$STATE_CHECKS_FILE")" = \
+        "$(i18n ufw.rules_to_review count=3)" ]
 }
 
 @test "permissive rules: a rule opening every port to anywhere is medium" {

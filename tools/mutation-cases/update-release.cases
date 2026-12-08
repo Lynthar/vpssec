@@ -1,0 +1,86 @@
+# Mutation cases: tests/test_update_release.bats against modules/update.sh.
+# mutate-suite: modules/update.sh tests/test_update_release.bats
+
+# Each phase's id, status and severity.
+run_case "release/supported-recorded-failed" 1 \
+    '        check_emit "update.release_supported" low passed \' \
+    '        check_emit "update.release_supported" low failed \'
+
+run_case "release/lts-not-low" 1 \
+    '        check_emit "update.release_eol" low failed \' \
+    '        check_emit "update.release_eol" medium failed \'
+
+run_case "release/esm-not-medium" 1 \
+    '        check_emit "update.release_eol" medium failed \' \
+    '        check_emit "update.release_eol" high failed \'
+
+run_case "release/eol-not-high" 1 \
+    '        check_emit "update.release_eol" high failed \' \
+    '        check_emit "update.release_eol" medium failed \'
+
+run_case "release/eol-wrong-id" 1 \
+    '        check_emit "update.release_eol" high failed \' \
+    '        check_emit "update.release_end" high failed \'
+
+# A date is the last day of its phase.
+run_case "release/eol-day-past" 1 \
+    '    if (( today <= ${end//-/} )); then' \
+    '    if (( today < ${end//-/} )); then'
+
+run_case "release/lts-day-past" 1 \
+    '    elif [[ -n "$ext" && "$VPSSEC_DISTRO_ID" == debian ]] && (( today <= ${ext//-/} )); then' \
+    '    elif [[ -n "$ext" && "$VPSSEC_DISTRO_ID" == debian ]] && (( today < ${ext//-/} )); then'
+
+run_case "release/esm-day-past" 1 \
+    '    elif [[ -n "$ext" ]] && (( today <= ${ext//-/} )); then' \
+    '    elif [[ -n "$ext" ]] && (( today < ${ext//-/} )); then'
+
+run_case "release/esm-graded-as-lts" 1 \
+    '    elif [[ -n "$ext" && "$VPSSEC_DISTRO_ID" == debian ]] && (( today <= ${ext//-/} )); then' \
+    '    elif [[ -n "$ext" ]] && (( today <= ${ext//-/} )); then'
+
+run_case "release/today-fixed" 1 \
+    '    date +%F' \
+    '    echo 2000-01-01'
+
+# What is read: the server's end where set, only dates, and only these two tables.
+run_case "release/eol-server-ignored" 1 \
+    '    [[ "$server" =~ $date_re ]] && end="$server"' \
+    '    :'
+
+run_case "release/end-not-a-date" 1 \
+    '    [[ "$end" =~ $date_re ]] || end=""' \
+    '    :'
+
+run_case "release/ext-not-a-date" 1 \
+    '    [[ "$ext" =~ $date_re ]] || ext=""' \
+    '    :'
+
+run_case "release/no-end-claimed" 1 \
+    '    if [[ -z "$end" ]]; then' \
+    '    if false; then'
+
+run_case "release/other-distro-asked" 1 \
+    '        *) return 0 ;;' \
+    '        *) cols=(version eol eol-lts) ;;'
+
+run_case "release/high-desc-dated-eol" 1 \
+    '            desc="$(i18n "$why" "date=${ext:-$end}")" \' \
+    '            desc="$(i18n "$why" "date=$end")" \'
+
+run_case "release/ubuntu-told-of-elts" 1 \
+    "        [[ \"\$VPSSEC_DISTRO_ID\" == ubuntu ]] && why='update.release_eol_desc_ubuntu'" \
+    '        :'
+
+# The table: columns by the header, the row by its series, quotes dropped.
+run_case "row/columns-off-by-one" 1 \
+    '        NR == 1 { for (i = 1; i <= NF; i++) col[$i] = i; next }' \
+    '        NR == 1 { for (i = 1; i <= NF; i++) col[$i] = i + 1; next }'
+
+run_case "row/any-row" 1 \
+    '        ("series" in col) && $(col["series"]) == ENVIRON["SERIES"] {' \
+    '        ("series" in col) {'
+
+run_case "row/quotes-kept" 1 \
+    '        { for (i = 1; i <= NF; i++) gsub(/^"|"$/, "", $i) }' \
+    '        { }'

@@ -120,7 +120,7 @@ run_case "every-port/ipv6-address-missed" 1 \
     '    false'
 
 # Severity: sensitive ports and rules for every port decide it; review items
-# alone are low.
+# alone are listed under their own unscored id.
 run_case "severity/review-items-counted" 1 \
     '        printf '"'"'%s\n'"'"' "${issues[@]}" "${every[@]}"' \
     '        printf '"'"'%s\n'"'"' "${issues[@]}" "${review[@]}"'
@@ -129,14 +129,14 @@ run_case "severity/every-port-not-counted" 1 \
     '            every+=("${review[-1]}")' \
     '            :'
 
-run_case "severity/review-only-medium" 1 \
-    '        local sensitive severity=low' \
-    '        local sensitive severity=medium'
+run_case "severity/review-only-permissive" 1 \
+    '        if [[ -z "$sensitive" ]]; then' \
+    '        if false; then'
 
 run_case "severity/sensitive-stays-low" 1 \
-    '            severity=medium' \
-    '            :'
+    '        local sensitive severity=medium' \
+    '        local sensitive severity=low'
 
 run_case "severity/database-not-high" 1 \
-    '            grep -qE "(MySQL|PostgreSQL|Redis|MongoDB|Elasticsearch|Docker)" <<<"$sensitive" && severity=high' \
-    '            :'
+    '        grep -qE "(MySQL|PostgreSQL|Redis|MongoDB|Elasticsearch|Docker)" <<<"$sensitive" && severity=high' \
+    '        :'

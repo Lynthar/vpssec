@@ -556,15 +556,19 @@ _ufw_audit_permissive_rules() {
         done <<< "$issues"
         issue_list="${issue_list%; }"
 
-        # Review items alone are low: often the services the host exists for. A
-        # sensitive port or every port open to anywhere is medium, a database or
-        # Docker port high.
-        local sensitive severity=low
+        # Review items alone are a list, not a fault: often the services the host exists for. A
+        # sensitive port or every port open to anywhere is medium, a database or Docker port high.
+        local sensitive severity=medium
         sensitive=$(_ufw_find_permissive_rules sensitive)
-        if [[ -n "$sensitive" ]]; then
-            severity=medium
-            grep -qE "(MySQL|PostgreSQL|Redis|MongoDB|Elasticsearch|Docker)" <<<"$sensitive" && severity=high
+        if [[ -z "$sensitive" ]]; then
+            check_emit "ufw.rules_to_review" low failed \
+                title="$(i18n 'ufw.rules_to_review' "count=$issue_count")" \
+                desc="$issue_list" \
+                suggestion="$(i18n 'ufw.fix_review_rules')"
+            print_severity "low" "$(i18n 'ufw.rules_to_review' "count=$issue_count")"
+            return 0
         fi
+        grep -qE "(MySQL|PostgreSQL|Redis|MongoDB|Elasticsearch|Docker)" <<<"$sensitive" && severity=high
 
         check_emit "ufw.permissive_rules" "$severity" failed \
             title="$(i18n 'ufw.permissive_rules_found' "count=$issue_count")" \

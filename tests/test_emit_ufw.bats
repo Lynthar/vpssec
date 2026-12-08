@@ -66,6 +66,20 @@ _audit() { if "$@"; then :; fi; }
         'ufw.ssh_allowed passed low')" ]
 }
 
+@test "only ports to review open to anywhere: listed, unscored, no permissive finding" {
+    # SSH, 443, WireGuard on 51820/udp and Minecraft on 25565: what a host like this exists for.
+    _ufw_active_as review
+    _audit ufw_audit
+    [ "$(_vpssec_emitted ufw.)" = "$(printf '%s\n' \
+        'ufw.default_deny passed low' \
+        'ufw.firewall_active passed low' \
+        'ufw.ipv6_managed passed low' \
+        'ufw.rules_to_review failed low' \
+        'ufw.ssh_allowed passed low')" ]
+    [ "$(jq -r '.[] | select(.id == "ufw.rules_to_review") | .desc' "$STATE_CHECKS_FILE")" = \
+        "51820/udp open to Anywhere (review if needed); 25565/tcp open to Anywhere (review if needed)" ]
+}
+
 @test "ufw installed but inactive, nothing else filtering: only that it is disabled" {
     _vpssec_stub ufw 0 "Status: inactive"
     _vpssec_stub nft 0

@@ -53,11 +53,13 @@ docker.default_bridge_icc_disabled	info	low passed
 docker.default_bridge_icc_enabled	info	low failed
 docker.default_bridge_icc_unused	info	low failed
 docker.exposed_ports	conditional	medium failed
+docker.host_control_containers	info	"$severity" failed
 docker.host_network_used	info	medium failed
 docker.memory_limits_set	info	low passed
 docker.no_env_secrets	info	low passed
 docker.no_exposed_ports	conditional	low passed
 docker.no_extra_caps	conditional	low passed
+docker.no_host_control	info	low passed
 docker.no_host_network	info	low passed
 docker.no_new_privileges_disabled	info	low failed
 docker.no_privileged	conditional	low passed
@@ -248,7 +250,7 @@ ssh.x11_forwarding_disabled	info	- -
 ssh.x11_forwarding_enabled	info	- -
 timezone.configured	info	low passed
 timezone.ntp_disabled	recommended	low failed
-timezone.ntp_not_synced	recommended	low failed
+timezone.ntp_not_synced	info	low failed
 timezone.ntp_state_unknown	info	low failed
 timezone.ntp_synced	recommended	low passed
 ufw.default_accept	recommended	medium failed
@@ -265,6 +267,7 @@ ufw.no_ssh_rule	recommended	low failed
 ufw.not_installed	required	"$severity" failed
 ufw.permissive_rules	recommended	"$severity" failed
 ufw.rules_ok	recommended	low passed
+ufw.rules_to_review	info	low failed
 ufw.ssh_allowed	recommended	low passed
 update.apt_available	info	low passed
 update.apt_locked	info	low failed
@@ -276,6 +279,9 @@ update.no_security_source	info	low failed
 update.no_updates	required	low passed
 update.reboot_required	recommended	medium failed
 update.reboot_state_unknown	info	low failed
+update.release_eol	info	high failed, low failed, medium failed
+update.release_supported	info	low passed
+update.routine_updates_available	info	low failed
 update.unattended_disabled	recommended	low failed
 update.unattended_enabled	recommended	low passed
 update.unattended_not_installed	recommended	low failed

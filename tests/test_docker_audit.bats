@@ -6,7 +6,7 @@
 load helpers.bash
 
 setup() {
-    _vpssec_load core/state.sh core/security_levels.sh core/engine.sh
+    _vpssec_load core/distro.sh core/state.sh core/security_levels.sh core/engine.sh
     i18n_load en_US
     state_init
     # shellcheck source=/dev/null
@@ -16,6 +16,8 @@ setup() {
     DOCKER_SOCK="$BATS_TEST_TMPDIR/docker.sock"
     _vpssec_stub systemctl
     _vpssec_stub getent 0 ""
+    # ufw installed but not enabled unless a test turns it on: the host's own does not decide.
+    _vpssec_stub ufw 0 "Status: inactive"
 }
 
 _emitted() {
@@ -27,13 +29,13 @@ _field() {
         "$VPSSEC_STATE/checks.json"
 }
 
-# A Docker 29 CLI whose `docker ps --format {{.Ports}}` prints $1.
+# A Docker 29 CLI whose `docker ps --format {{.Names}}\t{{.Ports}}` prints the lines $@.
 _docker_with_ports() {
-    printf '%s\n' "$1" > "$BATS_TEST_TMPDIR/ports"
+    printf '%s\n' "$@" > "$BATS_TEST_TMPDIR/ports"
     _vpssec_stub_script docker <<SH
 case "\$*" in
     "--version") echo "Docker version 29.1.3, build f52814d" ;;
-    "ps --format {{.Ports}}") cat "$BATS_TEST_TMPDIR/ports" ;;
+    "ps --format {{.Names}}\\t{{.Ports}}") cat "$BATS_TEST_TMPDIR/ports" ;;
     *ServerVersion*) echo "29.1.3" ;;
     *LiveRestoreEnabled*) echo true ;;
     *SecurityOptions*) echo '["name=no-new-privileges"]' ;;
@@ -50,23 +52,88 @@ SH
 @test "ports: a range the CLI merged is reported, not dropped" {
     # Recorded from Docker 29.8.2 for -p 39000-39001:39000-39001 plus a
     # loopback range and one single port.
-    _docker_with_ports '0.0.0.0:39000-39001->39000-39001/tcp, [::]:39000-39001->39000-39001/tcp, 127.0.0.1:39020-39021->39020-39021/tcp, 0.0.0.0:39010->80/tcp, [::]:39010->80/tcp'
+    _docker_with_ports $'web\t0.0.0.0:39000-39001->39000-39001/tcp, [::]:39000-39001->39000-39001/tcp, 127.0.0.1:39020-39021->39020-39021/tcp, 0.0.0.0:39010->80/tcp, [::]:39010->80/tcp'
     docker_audit >/dev/null
     _emitted | grep -qx 'docker.exposed_ports failed'
-    [ "$(_field docker.exposed_ports desc)" = "Exposed ports: 39000-39001 39010 " ]
+    [ "$(_field docker.exposed_ports desc)" = \
+        "Published on non-loopback addresses, by container: web: 39000-39001, 39010." ]
 }
 
 @test "ports: only ranges published is not 'no exposed ports'" {
-    _docker_with_ports '0.0.0.0:9000-9001->9000-9001/tcp, [::]:9000-9001->9000-9001/tcp'
+    _docker_with_ports $'web\t0.0.0.0:9000-9001->9000-9001/tcp, [::]:9000-9001->9000-9001/tcp'
     docker_audit >/dev/null
     _emitted | grep -qx 'docker.exposed_ports failed'
     _vpssec_refute grep -q 'docker.no_exposed_ports' <<<"$(_emitted)"
 }
 
 @test "ports: loopback-only bindings, ranges included, are not exposed" {
-    _docker_with_ports '127.0.0.1:39020-39021->39020-39021/tcp, [::1]:9000-9001->9000-9001/tcp, 127.0.0.1:8080->80/tcp'
+    _docker_with_ports $'web\t127.0.0.1:39020-39021->39020-39021/tcp, [::1]:9000-9001->9000-9001/tcp, 127.0.0.1:8080->80/tcp'
     docker_audit >/dev/null
     _emitted | grep -qx 'docker.no_exposed_ports passed'
+}
+
+# Six containers as Docker 29.8.2 listed them (traefik on 80 and 443, app with a range, netdata
+# on loopback, three publishing nothing), and a database bound to one address of each family.
+_PS_RECORDED=(
+    $'app\t0.0.0.0:9000-9001->9000-9001/tcp, [::]:9000-9001->9000-9001/tcp, 0.0.0.0:8080->80/tcp, [::]:8080->80/tcp'
+    $'sockmount\t'
+    $'netdata\t127.0.0.1:19999->19999/tcp'
+    $'rooter\t'
+    $'backup\t'
+    $'traefik\t0.0.0.0:80->80/tcp, [::]:80->80/tcp, 0.0.0.0:443->443/tcp, [::]:443->443/tcp'
+    $'db\t203.0.113.5:5432->5432/tcp, [2001:db8::5]:5432->5432/tcp'
+)
+
+@test "ports: each port is named with its container, and with its address when bound to one" {
+    _docker_with_ports "${_PS_RECORDED[@]}"
+    docker_audit >/dev/null
+    [ "$(_field docker.exposed_ports title)" = "$(i18n docker.exposed_ports count=6)" ]
+    [ "$(_field docker.exposed_ports desc)" = "$(i18n docker.exposed_ports_desc \
+        'list=app: 9000-9001, 8080; traefik: 80, 443; db: 203.0.113.5:5432, [2001:db8::5]:5432')" ]
+}
+
+# ufw active, as fw_backend reads it; iptables -S DOCKER-USER answers $1.
+_ufw_active_docker_user() {
+    _vpssec_stub ufw 0 "Status: active"
+    _vpssec_stub iptables 0 "$1"
+}
+
+_EXPOSED_DESC="Published on non-loopback addresses, by container: traefik: 80, 443."
+
+@test "ports: under an active ufw the finding says ufw's inbound rules do not reach them" {
+    # DOCKER-USER as Docker 29.8.2 creates it (empty), and as earlier releases did (one RETURN).
+    local chain
+    for chain in '-N DOCKER-USER' $'-N DOCKER-USER\n-A DOCKER-USER -j RETURN'; do
+        state_init
+        _ufw_active_docker_user "$chain"
+        _docker_with_ports "${_PS_RECORDED[5]}"
+        docker_audit >/dev/null
+        [ "$(_field docker.exposed_ports desc)" = "$_EXPOSED_DESC $(i18n docker.exposed_ports_bypass_ufw)" ]
+    done
+}
+
+@test "ports: rules in DOCKER-USER are named as not checked against these ports" {
+    # Recorded from Docker 29.8.2 after iptables -I DOCKER-USER ... --dport 8080 -j DROP.
+    _ufw_active_docker_user $'-N DOCKER-USER\n-A DOCKER-USER ! -s 203.0.113.0/24 -i eth0 -p tcp -m tcp --dport 8080 -j DROP\n-A DOCKER-USER -j RETURN'
+    _docker_with_ports "${_PS_RECORDED[5]}"
+    docker_audit >/dev/null
+    [ "$(_field docker.exposed_ports desc)" = \
+        "$_EXPOSED_DESC $(i18n docker.exposed_ports_bypass_ufw) $(i18n docker.exposed_ports_docker_user)" ]
+}
+
+@test "ports: dockerd configured with iptables false adds no NAT, and nothing is said to bypass ufw" {
+    _ufw_active_docker_user '-N DOCKER-USER'
+    mkdir -p "${DOCKER_DAEMON_JSON%/*}"
+    printf '{"iptables": false}\n' > "$DOCKER_DAEMON_JSON"
+    _docker_with_ports "${_PS_RECORDED[5]}"
+    docker_audit >/dev/null
+    [ "$(_field docker.exposed_ports desc)" = "$_EXPOSED_DESC $(i18n docker.exposed_ports_no_nat)" ]
+}
+
+@test "ports: with ufw not the firewall, nothing is said about it" {
+    _docker_with_ports "${_PS_RECORDED[5]}"
+    docker_audit >/dev/null
+    [ "$(_field docker.exposed_ports desc)" = "$_EXPOSED_DESC" ]
 }
 
 # ---- the socket --------------------------------------------------------
@@ -198,6 +265,54 @@ SH
     [[ "$(_field docker.seccomp_unconfined desc)" != *app* ]]
 }
 
+@test "host control: each container is named with what it holds of the host" {
+    # Mounts as Docker 29.8.2 recorded them for -v /var/run/docker.sock:/var/run/docker.sock:ro,
+    # -v /:/host:ro, a named volume, --mount type=bind,source=/run/docker.sock and -v /:/host.
+    _ctr c1 traefik '.Mounts = [{Type: "bind", Source: "/var/run/docker.sock",
+        Destination: "/var/run/docker.sock", Mode: "ro", RW: false, Propagation: "rprivate"}]'
+    _ctr c2 backup '.Mounts = [{Type: "bind", Source: "/", Destination: "/host", Mode: "ro",
+        RW: false, Propagation: "rslave"}]'
+    _ctr c3 netdata '.HostConfig.PidMode = "host"'
+    _ctr c4 app '.Mounts = [{Type: "volume", Name: "appdata",
+        Source: "/var/lib/docker/volumes/appdata/_data", Destination: "/data", Driver: "local",
+        Mode: "z", RW: true, Propagation: ""}]'
+    _ctr c5 sockmount '.Mounts = [{Type: "bind", Source: "/run/docker.sock",
+        Destination: "/run/docker.sock", Mode: "", RW: true, Propagation: "rprivate"}]
+        | .HostConfig.PidMode = "host"'
+    _ctr c6 rooter '.Mounts = [{Type: "bind", Source: "/", Destination: "/host", Mode: "",
+        RW: true, Propagation: "rslave"}]'
+    _docker_with_containers
+
+    docker_audit >/dev/null
+    [ "$(_field docker.host_control_containers severity)" = high ]
+    [ "$(_field docker.host_control_containers title)" = "$(i18n docker.host_control_containers count=5)" ]
+    [ "$(_field docker.host_control_containers desc)" = "$(i18n docker.host_control_containers_desc \
+        'list=traefik: /var/run/docker.sock; backup: /:ro; netdata: pid=host; sockmount: /run/docker.sock, pid=host; rooter: /:rw')" ]
+}
+
+@test "host control: one container holding the host takes the finding to high" {
+    _ctr c1 netdata '.HostConfig.PidMode = "host"'
+    _ctr c2 portainer '.Mounts = [{Type: "bind", Source: "/var/run/docker.sock",
+        Destination: "/var/run/docker.sock", Mode: "", RW: true, Propagation: "rprivate"}]'
+    _docker_with_containers
+
+    docker_audit >/dev/null
+    [ "$(_field docker.host_control_containers severity)" = high ]
+}
+
+@test "host control: a mount of all of /run or /var/run carries the socket with it" {
+    _ctr c1 agent '.Mounts = [{Type: "bind", Source: "/var/run", Destination: "/var/run",
+        Mode: "ro", RW: false, Propagation: "rprivate"}]'
+    _ctr c2 exporter '.Mounts = [{Type: "bind", Source: "/run", Destination: "/host/run",
+        Mode: "", RW: true, Propagation: "rprivate"}]'
+    _docker_with_containers
+
+    docker_audit >/dev/null
+    [ "$(_field docker.host_control_containers severity)" = high ]
+    [ "$(_field docker.host_control_containers desc)" = "$(i18n docker.host_control_containers_desc \
+        'list=agent: /var/run; exporter: /run')" ]
+}
+
 @test "root containers: a user:group whose user is 0 or root runs as root" {
     _ctr c1 web '.Config.User = "0:0"'
     _ctr c2 db '.Config.User = "root:root"'
@@ -323,8 +438,8 @@ SH
 
     docker_audit >/dev/null
     local ok
-    for ok in no_exposed_ports no_privileged no_root_containers no_extra_caps no_seccomp_unconfined \
-              no_host_network no_env_secrets memory_limits_set; do
+    for ok in no_exposed_ports no_privileged no_host_control no_root_containers no_extra_caps \
+              no_seccomp_unconfined no_host_network no_env_secrets memory_limits_set; do
         _vpssec_refute grep -q "^docker.$ok " <<<"$(_emitted)"
     done
 }
