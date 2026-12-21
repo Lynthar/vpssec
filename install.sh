@@ -20,13 +20,13 @@ COSIGN_OIDC_ISSUER="https://token.actions.githubusercontent.com"
 # Pinned cosign for the package-manager-fallback path; the hash is verified
 # before dpkg or install sees the file. cosign-bump.yml rewrites these in
 # run.sh AND here weekly, and hard-fails if either stops matching.
-COSIGN_PIN_VERSION="3.1.6"
+COSIGN_PIN_VERSION="3.1.7"
 # .deb assets — Debian/Ubuntu (installed via dpkg)
-COSIGN_PIN_SHA256_AMD64="ad32dc7a46ca449109a07180d2d0f44b1b462dce82b09337f626c0afca87601c"
-COSIGN_PIN_SHA256_ARM64="3fb7e85a5b1576bbb4daf2c30634893c45883e564e130da36e8b363034cee12a"
+COSIGN_PIN_SHA256_AMD64="65a67257b2916e20172687e38fdf4798eeab759c49c69eb6d767cb156121f196"
+COSIGN_PIN_SHA256_ARM64="c6c9b7d4038cfe1ef35bbbd399b6584b62dac7bce8c358addb9a5c6802398169"
 # static binaries — RHEL/Arch and any other non-dpkg distro
-COSIGN_PIN_SHA256_BIN_AMD64="318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6"
-COSIGN_PIN_SHA256_BIN_ARM64="bbb2ebc765f483cf9fac42da8763dddc2b55b350ee12ea0c44a520a6d6d52334"
+COSIGN_PIN_SHA256_BIN_AMD64="51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe"
+COSIGN_PIN_SHA256_BIN_ARM64="c84ae4e7cf6e53144927a255cc74f160d737d916332d2e78eec681ec33b90977"
 
 # Colors
 RED='\033[0;31m'
